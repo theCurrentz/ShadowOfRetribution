@@ -257,29 +257,19 @@ local function buildWindow(db)
     function(v) activeDB.particleDensity = v end)
 
   -- Audio section
-  y = makeSection(f, "Holy Magic Sounds", y - 42)
+  y = makeSection(f, "Proc Sound (Missile Barrage)", y - 42)
   makeCheck(f, "Enable Sound", 18, y,
     function() return activeDB.sound.enabled end,
     function(v) activeDB.sound.enabled = v end)
-  makeCheck(f, "Distinct Seal Timbres", 142, y,
-    function() return activeDB.sound.distinctTimbre end,
-    function(v) activeDB.sound.distinctTimbre = v end)
 
-  local chBtn = makeButton(f, "SFX", 76, 22, function(self)
+  local chBtn = makeButton(f, "SFX", 96, 22, function(self)
     activeDB.sound.channel = cycleChannel(activeDB.sound.channel)
-    self.label:SetText(activeDB.sound.channel)
+    self.label:SetText("Channel: " .. activeDB.sound.channel)
   end)
-  chBtn:SetPoint("TOPLEFT", f, "TOPLEFT", 288, y)
-
-  local modeBtn = makeButton(f, "Game+Tone", 76, 22, function(self)
-    activeDB.sound.mode = (activeDB.sound.mode == "custom") and "blizzard" or "custom"
-    self.label:SetText(activeDB.sound.mode == "custom" and "Game+Tone" or "Game Only")
-  end)
-  modeBtn:SetPoint("LEFT", chBtn, "RIGHT", 4, 0)
+  chBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, y)
 
   refreshers[#refreshers + 1] = function()
-    chBtn.label:SetText(activeDB.sound.channel)
-    modeBtn.label:SetText(activeDB.sound.mode == "custom" and "Game+Tone" or "Game Only")
+    chBtn.label:SetText("Channel: " .. activeDB.sound.channel)
   end
 
   y = y - 28
