@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Procedural Diablo 2-inspired HOLY WRATHFUL LIGHTNING sound engine
-for Shadow of Retribution.
+"""Procedural Holy Wrath sound engine for Shadow of Retribution.
 
-Acoustic palette (inspired by Fist of the Heavens, Holy Shock, Charged Bolt,
-and Tristram / Act IV cathedral soundscapes):
-  - Supersonic air-split lightning cracks (clustered bipolar whip spikes)
-  - Sputtering high-voltage plasma arcs (discrete chaotic Tesla-coil snaps)
-  - Forked chain-lightning crackle volleys darting across the stereo field
-  - Multi-front rolling thunderclaps (noise-excited air punch + storm rumble)
-  - Struck dark cathedral bronze/iron bells (beating inharmonic cast-bell modes)
-  - Ominous liturgical choir/organ formant swell (static dark cathedral vowels)
-  - 8-line Householder FDN stone-vault cathedral reverb
+Cohesive 3-layer + trail architecture (every layer locked to one root note
+and one low-to-high energy arc):
+  1. Low Thunder -> Bright Lightning Power Surge
+     Deep tuned storm impact (0 ms) crossfading smoothly (zero Q resonance)
+     into a blinding high-voltage lightning crackle with a wild jagged release.
+  2. Lower-Octave Modern-Trance Vocal Choir
+     Deep D2/E2 stereo-unison glottal ensemble through warm low-Q OO/OH/AH
+     vocal formants — velvety, tucked beneath the surge (zero bells/piano).
+  3. Wild Trail: Stereo Ping-Pong Echo + Dark Vault Reverb + Falling Particles
+     Echoing release tail showered with delicate high-frequency falling spark
+     dust fading naturally into silence.
 
-Zero EDM synths, zero sine chimes, zero pitch-chirp lasers, zero resonant sweeps.
 Pure stdlib Python + ffmpeg (Vorbis 192k stereo).
 """
 
@@ -45,28 +45,23 @@ def smoothstep(edge0: float, edge1: float, x: float) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Filters (static, zero resonant envelope-sweep artifacts)
+# Clean static filters (no resonant filter sweeps!)
 # ---------------------------------------------------------------------------
 
-def dc_block(samples: list[float], cutoff_hz: float = 24.0) -> list[float]:
+def dc_block(samples: list[float], cutoff_hz: float = 22.0) -> list[float]:
     r = math.exp(-2.0 * math.pi * cutoff_hz / SAMPLE_RATE)
     out = [0.0] * len(samples)
-    x_prev = 0.0
-    y_prev = 0.0
+    xp = yp = 0.0
     for i, x in enumerate(samples):
-        y = x - x_prev + r * y_prev
-        x_prev = x
-        y_prev = y
+        y = x - xp + r * yp
+        xp, yp = x, y
         out[i] = y
     return out
 
 
-def biquad_filter(samples: list[float], b0: float, b1: float, b2: float, a0: float, a1: float, a2: float) -> list[float]:
-    ib0 = b0 / a0
-    ib1 = b1 / a0
-    ib2 = b2 / a0
-    ia1 = a1 / a0
-    ia2 = a2 / a0
+def biquad(samples: list[float], b0: float, b1: float, b2: float, a0: float, a1: float, a2: float) -> list[float]:
+    ib0, ib1, ib2 = b0 / a0, b1 / a0, b2 / a0
+    ia1, ia2 = a1 / a0, a2 / a0
     x1 = x2 = y1 = y2 = 0.0
     out = [0.0] * len(samples)
     for i, x0 in enumerate(samples):
@@ -77,130 +72,432 @@ def biquad_filter(samples: list[float], b0: float, b1: float, b2: float, a0: flo
     return out
 
 
-def lowpass(samples: list[float], cutoff_hz: float, q: float = 0.707) -> list[float]:
-    w0 = 2.0 * math.pi * max(25.0, min(cutoff_hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
+def lowpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
+    w0 = 2.0 * math.pi * max(24.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
     c = math.cos(w0)
-    alpha = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad_filter(samples, (1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+    a = math.sin(w0) / (2.0 * max(q, 0.1))
+    return biquad(samples, (1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + a, -2.0 * c, 1.0 - a)
 
 
-def highpass(samples: list[float], cutoff_hz: float, q: float = 0.707) -> list[float]:
-    w0 = 2.0 * math.pi * max(18.0, min(cutoff_hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
+def highpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
+    w0 = 2.0 * math.pi * max(18.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
     c = math.cos(w0)
-    alpha = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad_filter(samples, (1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+    a = math.sin(w0) / (2.0 * max(q, 0.1))
+    return biquad(samples, (1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + a, -2.0 * c, 1.0 - a)
 
 
-def bandpass(samples: list[float], center_hz: float, q: float = 1.4) -> list[float]:
-    w0 = 2.0 * math.pi * max(30.0, min(center_hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
+def bandpass(samples: list[float], hz: float, q: float = 1.8) -> list[float]:
+    w0 = 2.0 * math.pi * max(30.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
     c = math.cos(w0)
-    alpha = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad_filter(samples, alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+    a = math.sin(w0) / (2.0 * max(q, 0.1))
+    return biquad(samples, a, 0.0, -a, 1.0 + a, -2.0 * c, 1.0 - a)
 
 
-def peaking(samples: list[float], center_hz: float, gain_db: float, q: float = 1.0) -> list[float]:
-    a = 10.0 ** (gain_db / 40.0)
-    w0 = 2.0 * math.pi * max(30.0, min(center_hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
-    c = math.cos(w0)
-    alpha = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad_filter(
-        samples,
-        1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a,
-        1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a,
-    )
+def norm_stereo(left: list[float], right: list[float], target_rms: float, max_peak: float = 1.05) -> tuple[list[float], list[float]]:
+    n = min(len(left), len(right))
+    if n == 0:
+        return left, right
+    rms = math.sqrt((sum(v * v for v in left) + sum(v * v for v in right)) / (2.0 * n))
+    if rms < 1e-6:
+        return left, right
+    pk = max(max(abs(v) for v in left), max(abs(v) for v in right), 1e-6)
+    g = target_rms / rms
+    # Prevent sparse transient bursts from blowing up to 4-5x full scale and starving choir/thunder!
+    if pk * g > max_peak:
+        g = max_peak / pk
+    return [v * g for v in left], [v * g for v in right]
 
 
-def mix_into(dst: list[float], src: list[float], start_i: int, gain: float = 1.0) -> None:
-    if start_i >= len(dst) or gain == 0.0:
+def add_stereo(dst_l: list[float], dst_r: list[float], src_l: list[float], src_r: list[float], start_i: int = 0, gain: float = 1.0) -> None:
+    n = min(len(src_l), len(src_r), len(dst_l) - start_i, len(dst_r) - start_i)
+    if n <= 0 or gain == 0.0:
         return
-    n = min(len(src), len(dst) - start_i)
     for i in range(n):
-        dst[start_i + i] += src[i] * gain
+        dst_l[start_i + i] += src_l[i] * gain
+        dst_r[start_i + i] += src_r[i] * gain
 
 
-def _soft_norm(samples: list[float], target_peak: float = 0.92) -> list[float]:
-    m = max((abs(v) for v in samples), default=0.0)
-    if m < 1e-6:
-        return samples
-    s = target_peak / m
-    return [v * s for v in samples]
+def _brown(n: int, rng: random.Random) -> list[float]:
+    out = [0.0] * n
+    acc = 0.0
+    for i in range(n):
+        acc = acc * 0.991 + rng.uniform(-1.0, 1.0) * 0.16
+        out[i] = max(-1.0, min(1.0, acc))
+    return out
 
 
 # ---------------------------------------------------------------------------
-# Cathedral stone-vault reverb (allpass diffusers + 8-line Householder FDN)
+# Layer 1: Low Thunder -> Bright Lightning Power Surge + Wild Release
 # ---------------------------------------------------------------------------
 
-def allpass_chain(samples: list[float], delays_ms: list[float], g: float = 0.60) -> list[float]:
-    cur = samples
-    for ms in delays_ms:
-        d = max(8, int(SAMPLE_RATE * ms / 1000.0))
-        buf = [0.0] * d
-        idx = 0
-        nxt = [0.0] * len(cur)
-        for i, x in enumerate(cur):
-            b = buf[idx]
-            y = -g * x + b
-            buf[idx] = x + g * y
-            idx += 1
-            if idx >= d:
-                idx = 0
-            nxt[i] = y
-        cur = nxt
-    return cur
+def build_thunder_to_lightning_surge(
+    n: int,
+    root_sub_hz: float,
+    surge_peak_s: float,
+    surge_dur_s: float,
+    brightness: float,
+    intensity: float,
+    seed: int,
+) -> tuple[list[float], list[float], list[float], list[float]]:
+    """Returns (full_l, full_r, trail_send_l, trail_send_r).
+
+    One unified physical gesture:
+      1) t=0: Deep low thunder punch + tuned sub-bass weight (clean, dry, <150 Hz)
+      2) rises smoothly into surging mid-high plasma energy (crossfade, zero Q sweep!)
+      3) breaks open into blazing bright lightning crackle + wild jagged release!
+    """
+    rng = random.Random(seed)
+    rng_r = random.Random(seed + 131)
+
+    # A) Low Thunder Impact (clean mono-centered sternum weight locked to root!)
+    th_l = _brown(n, rng)
+    th_r = _brown(n, rng_r)
+    th_l = highpass(lowpass(th_l, 150.0, q=0.707), 30.0)
+    th_r = highpass(lowpass(th_r, 155.0, q=0.707), 30.0)
+    low_l = [0.0] * n
+    low_r = [0.0] * n
+    sub_phase = 0.0
+    two_pi = 2.0 * math.pi
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Subtle pitched thunder chest fundamental sliding gently onto exact root
+        f_sub = root_sub_hz * (1.0 + 0.85 * math.exp(-t / 0.045))
+        sub_phase += two_pi * f_sub / SAMPLE_RATE
+        sub_env = (1.0 - math.exp(-t / 0.005)) * math.exp(-t / (0.19 + 0.16 * intensity))
+        sub_val = math.sin(sub_phase) * sub_env * 0.58
+        # Broadband rolling storm impact right behind the hit
+        rumble_env = (1.0 - math.exp(-t / 0.007)) * (
+            0.95 * math.exp(-t / (0.15 + 0.11 * intensity))
+            + 0.38 * math.exp(-max(0.0, t - 0.11) / (0.28 + 0.18 * intensity)) * (1.0 if t >= 0.11 else 0.0)
+        )
+        low_l[i] = math.tanh((th_l[i] * 2.2 * rumble_env + sub_val) * 1.15)
+        low_r[i] = math.tanh((th_r[i] * 2.2 * rumble_env + sub_val) * 1.15)
+
+    # B) Power-Surge Plasma Core (crossfading low-mid roar -> bright high-voltage rip)
+    mid_raw_l = [0.0] * n
+    mid_raw_r = [0.0] * n
+    hi_raw_l = [0.0] * n
+    hi_raw_r = [0.0] * n
+
+    ph_l = 0.0
+    ph_r = 0.17
+    jit = 0.0
+    jit_hold = 0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        if jit_hold <= 0:
+            jit = rng.uniform(-1.0, 1.0)
+            jit_hold = rng.randint(18, 85)
+        jit_hold -= 1
+
+        # Electrified current carrier tied musically to root octave*2 (smooth power hum!)
+        f_arc = root_sub_hz * 2.0 * (1.0 + 0.09 * jit)
+        ph_l += f_arc / SAMPLE_RATE
+        ph_r += (f_arc * 1.014) / SAMPLE_RATE
+        if ph_l >= 1.0:
+            ph_l -= 1.0
+        if ph_r >= 1.0:
+            ph_r -= 1.0
+
+        # Surge texture: warm raw current + airy electrical noise
+        cur_l = math.sin(two_pi * ph_l) * 0.45 + (2.0 * ph_l - 1.0) * 0.35 + rng.uniform(-1.0, 1.0) * 0.55
+        cur_r = math.sin(two_pi * ph_r) * 0.45 + (2.0 * ph_r - 1.0) * 0.35 + rng_r.uniform(-1.0, 1.0) * 0.55
+
+        # Envelope: swells rapidly OUT of the low thunder to crest, then bursts wildly outward!
+        rise = smoothstep(0.0, surge_peak_s, t)
+        if t <= surge_peak_s:
+            body_env = rise
+            wild = 1.0
+        else:
+            dt = t - surge_peak_s
+            body_env = math.exp(-dt / max(surge_dur_s, 0.08))
+            # Wild surging instability on the release (NOT a flat smooth fade!)
+            wild = 0.72 + 0.48 * math.sin(two_pi * (11.0 + 4.5 * jit) * dt) * math.exp(-dt / 0.35)
+
+        mid_env = (1.0 - math.exp(-t / 0.008)) * (1.0 - 0.55 * smoothstep(surge_peak_s * 0.7, surge_peak_s + 0.16, t)) * body_env
+        hi_env = (smoothstep(surge_peak_s * 0.28, surge_peak_s, t)) * body_env * wild
+
+        mid_raw_l[i] = cur_l * mid_env
+        mid_raw_r[i] = cur_r * mid_env
+        hi_raw_l[i] = (cur_l + rng.uniform(-1.0, 1.0) * 0.85) * hi_env
+        hi_raw_r[i] = (cur_r + rng_r.uniform(-1.0, 1.0) * 0.85) * hi_env
+
+    mid_l = highpass(lowpass(mid_raw_l, 900.0 * brightness, q=0.707), 150.0)
+    mid_r = highpass(lowpass(mid_raw_r, 930.0 * brightness, q=0.707), 150.0)
+    hi_l = lowpass(highpass(hi_raw_l, 1550.0 * brightness, q=0.707), min(12200.0, 10200.0 * brightness))
+    hi_r = lowpass(highpass(hi_raw_r, 1600.0 * brightness, q=0.707), min(12200.0, 10500.0 * brightness))
+
+    # C) Bright Lightning Crackle Burst right AT the surge crest -> wild stereo release!
+    crk_raw_l = [0.0] * n
+    crk_raw_r = [0.0] * n
+    start_crk = max(0, int((surge_peak_s * 0.72) * SAMPLE_RATE))
+    end_crk = min(n, int((surge_peak_s + surge_dur_s * 2.3) * SAMPLE_RATE))
+    pos = start_crk
+    while pos < end_crk:
+        t_pos = pos / SAMPLE_RATE
+        rel_u = clamp01((t_pos - surge_peak_s) / max(surge_dur_s * 1.9, 0.12))
+        pan = rng.random()
+        # Tight violent cluster at the crest, fanning wilder and wider on release
+        burst_n = rng.randint(2, 5)
+        b_amp = (1.15 - 0.62 * rel_u) * rng.uniform(0.55, 1.25)
+        for _ in range(burst_n):
+            if pos >= end_crk:
+                break
+            slen = rng.randint(10, 68)
+            pol = 1.0 if rng.random() < 0.5 else -1.0
+            for j in range(min(slen, end_crk - pos)):
+                if rng.random() < 0.34:
+                    pol = -pol
+                env = math.exp(-j / max(slen * 0.28, 2.0))
+                val = (pol * 0.72 + rng.uniform(-1.0, 1.0) * 0.62) * env * b_amp
+                crk_raw_l[pos + j] += val * (1.0 - pan * 0.90)
+                crk_raw_r[pos + j] += val * (0.10 + pan * 0.90)
+            pos += rng.randint(18, 170)
+        rate = (48.0 if t_pos <= surge_peak_s + 0.12 else 22.0) * (0.75 + 0.5 * intensity)
+        pos += max(180, int(rng.expovariate(rate) * SAMPLE_RATE))
+
+    crk_l = highpass(crk_raw_l, 2100.0 * brightness, q=0.707)
+    crk_r = highpass(crk_raw_r, 2150.0 * brightness, q=0.707)
+    crk_l = [math.tanh(v * 2.4) for v in crk_l]
+    crk_r = [math.tanh(v * 2.4) for v in crk_r]
+
+    # Combine unified spine with clean peak headroom (thunder -> warm surge -> bright crackle!)
+    low_l, low_r = norm_stereo(low_l, low_r, 0.18 + 0.04 * intensity, max_peak=0.88)
+    mid_l, mid_r = norm_stereo(mid_l, mid_r, 0.09 + 0.02 * intensity, max_peak=0.68)
+    hi_l, hi_r = norm_stereo(hi_l, hi_r, 0.08 + 0.025 * intensity, max_peak=0.62)
+    crk_l, crk_r = norm_stereo(crk_l, crk_r, 0.07 + 0.025 * intensity, max_peak=0.86)
+
+    full_l = [low_l[i] + mid_l[i] + hi_l[i] + crk_l[i] for i in range(n)]
+    full_r = [low_r[i] + mid_r[i] + hi_r[i] + crk_r[i] for i in range(n)]
+    # Echo/reverb send gets ONLY the surging plasma & lightning crackle (thunder stays tight & clean!)
+    send_l = [mid_l[i] * 0.45 + hi_l[i] * 0.90 + crk_l[i] * 1.15 for i in range(n)]
+    send_r = [mid_r[i] * 0.45 + hi_r[i] * 0.90 + crk_r[i] * 1.15 for i in range(n)]
+    return full_l, full_r, send_l, send_r
 
 
-def cathedral_reverb(
+# ---------------------------------------------------------------------------
+# Layer 2: Lower-Octave Modern-Trance Vocal/Vowel Choir (velvet, zero clang!)
+# ---------------------------------------------------------------------------
+
+def build_trance_vocal_choir(
+    n: int,
+    freqs: list[float],
+    surge_peak_s: float,
+    decay_s: float,
+    target_rms: float,
+    bright_open: float,
+    seed: int,
+) -> tuple[list[float], list[float]]:
+    """Warm, wide, lower-octave modern-trance vocal pad (smooth OO -> OH/AH blend).
+
+    Low-Q parallel formants avoid any synth-piano attack or whistling filter swoosh.
+    """
+    rng = random.Random(seed)
+    two_pi = 2.0 * math.pi
+
+    voices = []
+    for f in freqs:
+        # 7 silky stereo-spread voices per pitch (lush modern trance choir width!)
+        cents = [-17.0, -10.0, -4.0, 0.0, 4.5, 10.5, 17.5]
+        for vi, c in enumerate(cents):
+            pan = 0.5 + (0.46 if vi % 2 == 0 else -0.46) * (abs(c) / 17.5) ** 0.7
+            vib_rate = rng.uniform(3.9, 5.2)
+            vib_ph = rng.uniform(0.0, two_pi)
+            voices.append([f * (2.0 ** (c / 1200.0)), rng.random(), 1.0 - pan, pan, vib_rate, vib_ph])
+
+    raw_l = [0.0] * n
+    raw_r = [0.0] * n
+    inv_norm = 1.0 / math.sqrt(len(voices))
+
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        sl = 0.0
+        sr = 0.0
+        for v in voices:
+            base_f, ph, gl, gr, vr, vp = v
+            # Subtle organic choir vibrato shimmer
+            inst_f = base_f * (1.0 + 0.0038 * math.sin(two_pi * vr * t + vp))
+            ph += inst_f / SAMPLE_RATE
+            if ph >= 1.0:
+                ph -= 1.0
+            v[1] = ph
+            # Soft warm glottal wave (saw softened by fundamental sine = human vocal warmth!)
+            glottal = 0.60 * (2.0 * ph - 1.0) + 0.40 * math.sin(two_pi * ph)
+            sl += glottal * gl
+            sr += glottal * gr
+        # Silky choir breath air
+        breath_l = rng.uniform(-1.0, 1.0) * 0.06
+        breath_r = rng.uniform(-1.0, 1.0) * 0.06
+        raw_l[i] = sl * inv_norm + breath_l
+        raw_r[i] = sr * inv_norm + breath_r
+
+    # Two static gentle vowel banks (low Q = velvety, zero whistle/swoosh!):
+    # Dark "OO" chest foundation + warm "OH/AH" modern-trance shimmer
+    oo_l = [0.0] * n
+    oo_r = [0.0] * n
+    for hz, q, g in [(300.0, 2.0, 1.0), (640.0, 2.2, 0.55), (2150.0, 2.6, 0.14)]:
+        bl = bandpass(raw_l, hz, q=q)
+        br = bandpass(raw_r, hz, q=q)
+        for i in range(n):
+            oo_l[i] += bl[i] * g
+            oo_r[i] += br[i] * g
+
+    ah_l = [0.0] * n
+    ah_r = [0.0] * n
+    for hz, q, g in [(490.0, 2.1, 0.90), (1020.0, 2.3, 0.68), (2420.0, 2.7, 0.28)]:
+        bl = bandpass(raw_l, hz, q=q)
+        br = bandpass(raw_r, hz, q=q)
+        for i in range(n):
+            ah_l[i] += bl[i] * g
+            ah_r[i] += br[i] * g
+
+    # Crossfade gently OO -> OH/AH right as the power surge crests, then relax back to OO!
+    out_l = [0.0] * n
+    out_r = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = i / max(n - 1, 1)
+        open_m = bright_open * smoothstep(0.0, surge_peak_s * 1.15, t) * (1.0 - 0.55 * smoothstep(surge_peak_s + 0.08, min(1.0, surge_peak_s + decay_s * 1.1), t))
+        vl = oo_l[i] * (1.0 - open_m * 0.65) + ah_l[i] * open_m
+        vr = oo_r[i] * (1.0 - open_m * 0.65) + ah_r[i] * open_m
+        # Smooth velvet bloom (NEVER a piano/bell slap!)
+        atk = smoothstep(0.0, max(0.045, surge_peak_s * 0.95), t)
+        rel = math.exp(-max(0.0, t - surge_peak_s) / max(decay_s, 0.14))
+        tail = smoothstep(1.0, 0.80, u)
+        g = atk * rel * tail
+        out_l[i] = vl * g
+        out_r[i] = vr * g
+
+    # Gentle low-shelf cleanup so thunder owns < 110 Hz cleanly while choir owns 130-2800 Hz
+    out_l = lowpass(highpass(out_l, 105.0, q=0.707), 5200.0, q=0.707)
+    out_r = lowpass(highpass(out_r, 105.0, q=0.707), 5200.0, q=0.707)
+    return norm_stereo(out_l, out_r, target_rms)
+
+
+# ---------------------------------------------------------------------------
+# Layer 3: Falling Electric Particles / After-Effect Shimmer Trail
+# ---------------------------------------------------------------------------
+
+def build_falling_particles(
+    n: int,
+    start_s: float,
+    dur_s: float,
+    density: float,
+    brightness: float,
+    target_rms: float,
+    seed: int,
+) -> tuple[list[float], list[float]]:
+    """Delicate shimmering electric dust / falling embers across the release tail."""
+    rng = random.Random(seed)
+    start_i = int(start_s * SAMPLE_RATE)
+    end_i = min(n, int((start_s + dur_s) * SAMPLE_RATE))
+    if end_i <= start_i:
+        return [0.0] * n, [0.0] * n
+
+    raw_l = [0.0] * n
+    raw_r = [0.0] * n
+    two_pi = 2.0 * math.pi
+    pos = start_i
+    while pos < end_i:
+        u = (pos - start_i) / max(end_i - start_i, 1)
+        # Particles scatter wider and cool downward in frequency as they fall!
+        pan = rng.random()
+        # High crystalline spark frequency descending slowly over the after-effect tail
+        f_hi = (rng.uniform(4200.0, 10800.0) * (1.0 - 0.42 * u)) * min(brightness, 1.15)
+        f_hi = max(1800.0, min(14500.0, f_hi))
+        plen = rng.randint(int(0.008 * SAMPLE_RATE), int(0.032 * SAMPLE_RATE))
+        mag = rng.uniform(0.35, 1.0) * math.exp(-u * 1.9)
+        ph = 0.0
+        for j in range(min(plen, end_i - pos)):
+            jt = j / plen
+            # Subtle downward micro-gliss per particle (falling ionized ember!)
+            ph += two_pi * (f_hi * (1.0 - 0.14 * jt)) / SAMPLE_RATE
+            grain_env = math.sin(math.pi * jt) ** 1.4
+            spark = (math.sin(ph) * 0.65 + rng.uniform(-1.0, 1.0) * 0.35) * grain_env * mag
+            raw_l[pos + j] += spark * (1.0 - pan * 0.92)
+            raw_r[pos + j] += spark * (0.08 + pan * 0.92)
+        # Denser burst right after release, gradually spacing out as embers settle
+        cur_rate = max(6.0, density * (1.0 - 0.68 * u))
+        pos += max(80, int(rng.expovariate(cur_rate) * SAMPLE_RATE))
+
+    out_l = highpass(raw_l, 2600.0, q=0.707)
+    out_r = highpass(raw_r, 2650.0, q=0.707)
+    return norm_stereo(out_l, out_r, target_rms)
+
+
+# ---------------------------------------------------------------------------
+# Trail FX: Dark Ping-Pong Stereo Echo + Stone-Vault FDN Reverb
+# ---------------------------------------------------------------------------
+
+def ping_pong_echo(
+    left: list[float],
+    right: list[float],
+    delay_ms: float = 145.0,
+    feedback: float = 0.44,
+    mix: float = 0.36,
+) -> tuple[list[float], list[float]]:
+    n = len(left)
+    d = max(64, int(SAMPLE_RATE * delay_ms / 1000.0))
+    buf_l = [0.0] * d
+    buf_r = [0.0] * d
+    idx = 0
+    lp_l = lp_r = 0.0
+    out_l = [0.0] * n
+    out_r = [0.0] * n
+    for i in range(n):
+        el = buf_l[idx]
+        er = buf_r[idx]
+        # Darken each echo bounce naturally so trail melts into misty atmosphere
+        lp_l = lp_l * 0.42 + el * 0.58
+        lp_r = lp_r * 0.42 + er * 0.58
+        buf_l[idx] = left[i] + lp_r * feedback
+        buf_r[idx] = right[i] + lp_l * feedback
+        idx += 1
+        if idx >= d:
+            idx = 0
+        out_l[i] = lp_l * mix
+        out_r[i] = lp_r * mix
+    return out_l, out_r
+
+
+def vault_reverb(
     left: list[float],
     right: list[float],
     wet: float = 0.34,
     rt60_s: float = 1.25,
-    damp_coeff: float = 0.32,
-    predelay_ms: float = 13.0,
+    damp: float = 0.34,
 ) -> tuple[list[float], list[float]]:
     n = len(left)
-    send_l = highpass(left, 180.0)
-    send_r = highpass(right, 180.0)
-    diff_l = allpass_chain(send_l, [5.1, 9.3, 13.7], g=0.58)
-    diff_r = allpass_chain(send_r, [6.2, 10.7, 15.3], g=0.58)
-
-    pd = int(SAMPLE_RATE * predelay_ms / 1000.0)
-    delays_ms = [31.1, 37.9, 44.3, 53.7, 61.3, 68.1, 75.7, 85.3]
+    sl = highpass(left, 165.0)
+    sr = highpass(right, 165.0)
+    delays_ms = [29.3, 37.7, 46.1, 55.9, 64.3, 73.1]
     k = len(delays_ms)
     lens = [int(SAMPLE_RATE * ms / 1000.0) for ms in delays_ms]
     gains = [10.0 ** (-3.0 * (d / SAMPLE_RATE) / max(rt60_s, 0.25)) for d in lens]
     bufs = [[0.0] * d for d in lens]
     idxs = [0] * k
     lps = [0.0] * k
-
     out_l = [0.0] * n
     out_r = [0.0] * n
-    inv_2_over_k = 2.0 / k
-    inv_norm = 1.0 / math.sqrt(k)
+    inv_2k = 2.0 / k
+    inv_n = 1.0 / math.sqrt(k)
 
     for i in range(n):
-        src_i = i - pd
-        il = diff_l[src_i] if src_i >= 0 else 0.0
-        ir = diff_r[src_i] if src_i >= 0 else 0.0
-        mid = (il + ir) * 0.5
-        side = (il - ir) * 0.5
-
+        mid = (sl[i] + sr[i]) * 0.5
+        side = (sl[i] - sr[i]) * 0.5
         vals = [0.0] * k
         vsum = 0.0
         for j in range(k):
-            raw = bufs[j][idxs[j]]
-            lp = lps[j] * damp_coeff + raw * (1.0 - damp_coeff)
+            lp = lps[j] * damp + bufs[j][idxs[j]] * (1.0 - damp)
             lps[j] = lp
             v = lp * gains[j]
             vals[j] = v
             vsum += v
-
-        hs = vsum * inv_2_over_k
-        rl = 0.0
-        rr = 0.0
+        hs = vsum * inv_2k
+        rl = rr = 0.0
         for j in range(k):
-            mixed = vals[j] - hs
             inp = mid + (side if (j & 1) == 0 else -side)
-            bufs[j][idxs[j]] = mixed + inp * inv_norm
+            bufs[j][idxs[j]] = (vals[j] - hs) + inp * inv_n
             idx = idxs[j] + 1
             if idx >= lens[j]:
                 idx = 0
@@ -209,495 +506,47 @@ def cathedral_reverb(
                 rl += vals[j]
             else:
                 rr += vals[j]
-
-        out_l[i] = left[i] + rl * wet * 0.52
-        out_r[i] = right[i] + rr * wet * 0.52
-
+        out_l[i] = rl * wet * 0.56
+        out_r[i] = rr * wet * 0.56
     return out_l, out_r
 
 
-# ---------------------------------------------------------------------------
-# Layer 1: Supersonic air-split lightning crack (razor-sharp 0-20 ms snap)
-# ---------------------------------------------------------------------------
-
-def add_air_snap(
-    left: list[float],
-    right: list[float],
-    start_s: float,
-    amp: float,
-    brightness: float = 1.0,
-    seed: int = 1,
-    pan: float = 0.0,
-) -> None:
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(0.045 * SAMPLE_RATE), len(left) - start_i)
-    if n <= 0:
-        return
-
-    raw_l = [0.0] * n
-    raw_r = [0.0] * n
-
-    # Tight whip spikes of supersonic breakdown (clean, NOT static mush)
-    spike_t = 0
-    while spike_t < int(0.011 * SAMPLE_RATE) and spike_t < n:
-        pol = 1.0 if rng.random() < 0.5 else -1.0
-        mag = rng.uniform(0.75, 1.30) * math.exp(-spike_t / (0.004 * SAMPLE_RATE))
-        width = rng.randint(1, 4)
-        for j in range(width):
-            if spike_t + j < n:
-                decay = math.exp(-j / max(width * 0.55, 0.7))
-                raw_l[spike_t + j] += pol * mag * decay
-                rj = spike_t + j + rng.randint(0, 7)
-                if rj < n:
-                    raw_r[rj] += pol * mag * decay * rng.uniform(0.78, 1.12)
-        spike_t += rng.randint(16, 150)
-
-    # Brief sharp high-voltage crack tear
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        env_hi = math.exp(-t / 0.0042)
-        env_mid = math.exp(-t / 0.011)
-        raw_l[i] += rng.uniform(-1.0, 1.0) * (0.65 * env_hi + 0.25 * env_mid)
-        raw_r[i] += rng.uniform(-1.0, 1.0) * (0.65 * env_hi + 0.25 * env_mid)
-
-    hp_hz = 680.0 * brightness
-    fl = _soft_norm(peaking(highpass(raw_l, hp_hz), 3400.0 * brightness, 4.5, q=1.0), 0.92)
-    fr = _soft_norm(peaking(highpass(raw_r, hp_hz), 3600.0 * brightness, 4.5, q=1.0), 0.92)
-
-    gl = amp * (1.0 - max(0.0, pan) * 0.65)
-    gr = amp * (1.0 - max(0.0, -pan) * 0.65)
-    mix_into(left, fl, start_i, gl)
-    mix_into(right, fr, start_i, gr)
-
-
-# ---------------------------------------------------------------------------
-# Layer 2: Discrete sputtering Tesla-coil / Diablo 2 plasma arc
-# ---------------------------------------------------------------------------
-
-def _make_plasma_channel(
-    n: int,
-    base_hz: float,
-    ferocity: float,
-    dur_s: float,
-    brightness: float,
-    seed: int,
-) -> list[float]:
-    rng = random.Random(seed)
-    out = [0.0] * n
-    phase = rng.random()
-    jitter_val = 0.0
-    jitter_hold = 0
-    sputter = 1.0
-    sputter_hold = 0
-    dropout_left = 0
-
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-
-        # Erratic stepped frequency jitter (live electric arc hunting through air)
-        if jitter_hold <= 0:
-            jitter_val = rng.uniform(-1.0, 1.0)
-            jitter_hold = rng.randint(14, 72)
-        jitter_hold -= 1
-
-        # Distinct sputtering bursts & micro-gaps so electricity CRACKLES instead of buzzing flat
-        if sputter_hold <= 0:
-            if rng.random() < 0.34 * ferocity:
-                dropout_left = rng.randint(25, 190)
-                sputter = rng.uniform(0.03, 0.16)
-            else:
-                sputter = rng.uniform(0.60, 1.25)
-            sputter_hold = rng.randint(85, 480)
-        sputter_hold -= 1
-
-        if dropout_left > 0:
-            dropout_left -= 1
-            gate = 0.05 + (0.65 if dropout_left == 0 else 0.0)
-        else:
-            gate = sputter
-
-        inst_hz = max(36.0, base_hz * (1.0 + jitter_val * (0.22 + 0.24 * ferocity)))
-        phase += inst_hz / SAMPLE_RATE
-        if phase >= 1.0:
-            phase -= 1.0
-
-        # Tight narrow Tesla pulse spike + harmonic saw tooth = sharp electric snap-train!
-        # Low duty cycle lets individual high-voltage arcs clearly pierce the mix.
-        pulse = 1.0 if phase < (0.085 + 0.035 * jitter_val) else (-0.14 if phase < 0.24 else -0.02)
-        saw = (2.0 * phase - 1.0) * 0.32
-        # Tight corona fizz only right around the pulse edge (authentic AC breakdown!)
-        corona = rng.uniform(-1.0, 1.0) * (0.28 + 0.20 * ferocity) * (1.0 if phase < 0.12 else 0.10)
-        sig = (pulse + saw + corona) * gate
-
-        # Clean asymmetric plasma saturation
-        sig = math.tanh((sig + 0.18 * sig * sig) * (1.35 + 0.55 * ferocity))
-
-        atk = 1.0 - math.exp(-t / 0.0016)
-        decay = math.exp(-u * (1.85 / max(0.50, dur_s * 1.45)))
-        tail = smoothstep(1.0, 0.80, u)
-        out[i] = sig * atk * decay * tail
-
-    out = dc_block(out)
-    out = highpass(out, 195.0 * brightness)
-    out = peaking(out, 2750.0 * brightness, 4.5, q=0.95)
-    out = lowpass(out, min(13500.0, 11400.0 * brightness))
-    # Gently tame single-sample needle spikes so the ferocious electric buzz density shines through
-    out = [math.tanh(v * 2.1) for v in out]
-    return _soft_norm(out, 0.92)
-
-
-def add_plasma_arc(
-    left: list[float],
-    right: list[float],
-    start_s: float,
-    dur_s: float,
-    base_hz: float,
-    amp: float,
-    ferocity: float = 0.85,
-    brightness: float = 1.0,
-    seed: int = 10,
-) -> None:
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
-    if n <= 0:
-        return
-    cl = _make_plasma_channel(n, base_hz, ferocity, dur_s, brightness, seed)
-    cr = _make_plasma_channel(n, base_hz * 1.023, ferocity, dur_s, brightness, seed + 97)
-    mix_into(left, cl, start_i, amp)
-    mix_into(right, cr, start_i, amp)
-
-
-# ---------------------------------------------------------------------------
-# Layer 3: Forked chain-lightning crackle volleys (wide stereo jagged sparks)
-# ---------------------------------------------------------------------------
-
-def add_forked_crackle(
-    left: list[float],
-    right: list[float],
-    start_s: float,
-    dur_s: float,
-    amp: float,
-    volley_rate: float,
-    brightness: float = 1.0,
-    seed: int = 200,
-    decay_exp: float = 1.85,
-) -> None:
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
-    if n <= 0:
-        return
-    raw_l = [0.0] * n
-    raw_r = [0.0] * n
-
-    pos = int(0.002 * SAMPLE_RATE)
-    while pos < n:
-        pan = rng.random()
-        volley_count = rng.randint(2, 6)
-        volley_amp = rng.uniform(0.55, 1.15)
-        for _ in range(volley_count):
-            if pos >= n:
-                break
-            shard_len = rng.randint(12, 80)
-            pol = 1.0 if rng.random() < 0.5 else -1.0
-            for j in range(min(shard_len, n - pos)):
-                if rng.random() < 0.30:
-                    pol = -pol
-                env = math.exp(-j / max(shard_len * 0.25, 2.0))
-                val = (pol * 0.72 + rng.uniform(-1.0, 1.0) * 0.55) * env * volley_amp
-                raw_l[pos + j] += val * (1.0 - pan * 0.90)
-                raw_r[pos + j] += val * (0.10 + pan * 0.90)
-            pos += rng.randint(22, 180)
-        gap = max(210, int(rng.expovariate(max(volley_rate, 1.0)) * SAMPLE_RATE))
-        pos += gap
-
-    hp_hz = min(4800.0, 2100.0 * brightness)
-    fl = peaking(highpass(raw_l, hp_hz), min(12000.0, 5400.0 * brightness), 4.5, q=0.95)
-    fr = peaking(highpass(raw_r, hp_hz), min(12000.0, 5600.0 * brightness), 4.5, q=0.95)
-    # Saturate only razor-tall micro-spikes so forked lightning crackles clearly above thunder & bell
-    fl = [math.tanh(v * 2.6) for v in fl]
-    fr = [math.tanh(v * 2.6) for v in fr]
-    peak_c = max(max((abs(v) for v in fl), default=0.0), max((abs(v) for v in fr), default=0.0), 1e-6)
-    sc = 0.92 / peak_c
-
-    for i in range(n):
-        u = i / max(n - 1, 1)
-        env = math.exp(-u * decay_exp) * smoothstep(1.0, 0.85, u)
-        left[start_i + i] += fl[i] * sc * env * amp
-        right[start_i + i] += fr[i] * sc * env * amp
-
-
-# ---------------------------------------------------------------------------
-# Layer 4: Tight rolling thunderclap (sternum weight WITHOUT burying bell/arcs)
-# ---------------------------------------------------------------------------
-
-def _brown_noise(n: int, rng: random.Random) -> list[float]:
-    out = [0.0] * n
-    acc = 0.0
-    for i in range(n):
-        acc = acc * 0.992 + rng.uniform(-1.0, 1.0) * 0.14
-        if acc > 1.0:
-            acc = 1.0
-        elif acc < -1.0:
-            acc = -1.0
-        out[i] = acc
-    return out
-
-
-def add_thunder_roll(
-    left: list[float],
-    right: list[float],
-    start_s: float,
-    dur_s: float,
-    amp: float,
-    weight: float = 1.0,
-    seed: int = 300,
-    num_fronts: int = 4,
-) -> None:
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
-    if n <= 0:
-        return
-
-    nl = _brown_noise(n, rng)
-    nr = _brown_noise(n, rng)
-    deep_l = highpass(lowpass(nl, 155.0 * weight, q=0.75), 34.0)
-    deep_r = highpass(lowpass(nr, 165.0 * weight, q=0.75), 34.0)
-
-    fronts = [(0.0, 1.0, 0.095, 0.5)]
-    for f in range(1, num_fronts):
-        ft = 0.06 + f * (dur_s * 0.16) + rng.uniform(-0.02, 0.03)
-        fg = rng.uniform(0.40, 0.78) * math.exp(-ft * 1.55)
-        fw = rng.uniform(0.08, 0.18)
-        fp = rng.uniform(0.15, 0.85)
-        fronts.append((ft, fg, fw, fp))
-
-    # Tight air-cannon sternum punch (36-125 Hz blast, NOT an 808 sine!)
-    thump_n = min(n, int(0.20 * SAMPLE_RATE))
-    thump_raw = [rng.uniform(-1.0, 1.0) * math.exp(-(i / SAMPLE_RATE) / 0.036) for i in range(thump_n)]
-    thump = highpass(lowpass(thump_raw, 125.0 * weight, q=1.1), 36.0)
-
-    out_l = [0.0] * n
-    out_r = [0.0] * n
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-        el = 0.0
-        er = 0.0
-        for ft, fg, fw, fp in fronts:
-            dt = t - ft
-            if dt >= 0.0:
-                burst = (1.0 - math.exp(-dt / 0.008)) * math.exp(-dt / fw)
-                el += fg * burst * (1.15 - fp * 0.45)
-                er += fg * burst * (0.70 + fp * 0.45)
-        tail = smoothstep(1.0, 0.72, u)
-        out_l[i] = deep_l[i] * el * 2.2 * tail
-        out_r[i] = deep_r[i] * er * 2.2 * tail
-
-    mix_into(out_l, thump, 0, 2.5)
-    mix_into(out_r, thump, 0, 2.5)
-    peak_t = max(max((abs(v) for v in out_l), default=0.0), max((abs(v) for v in out_r), default=0.0), 1e-6)
-    sc = 0.92 / peak_t
-    out_l = [math.tanh(v * sc * 1.25) for v in out_l]
-    out_r = [math.tanh(v * sc * 1.25) for v in out_r]
-    mix_into(left, out_l, start_i, amp)
-    mix_into(right, out_r, start_i, amp)
-
-
-# ---------------------------------------------------------------------------
-# Layer 5: Prominent dark cathedral cast-bronze / iron bell (sacred judgment!)
-# ---------------------------------------------------------------------------
-
-def add_sanctum_bell(
-    left: list[float],
-    right: list[float],
-    start_s: float,
-    dur_s: float,
-    root_hz: float,
-    amp: float,
-    darkness: float = 1.0,
-    silver_sheen: float = 0.0,
-    seed: int = 400,
-) -> None:
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
-    if n <= 0:
-        return
-
-    # Authentic cast-bronze minor-third/fifth church bell partials (beating pairs!)
-    modes = [
-        (0.500, 0.36, dur_s * 0.85, 0.55),
-        (1.000, 0.92, dur_s * 0.72, 0.90),
-        (1.189, 0.62, dur_s * 0.56, 1.35),   # solemn sacred minor-third tierce
-        (1.498, 0.50, dur_s * 0.46, 1.15),   # dark fifth quint
-        (2.000, 0.58, dur_s * 0.38, 1.85),   # nominal octave
-        (2.756, 0.34 / darkness, dur_s * 0.22, 2.50),  # iron anvil clang
-        (3.310, (0.24 + 0.18 * silver_sheen) / darkness, dur_s * 0.16, 3.20),
-        (4.070, (0.18 + 0.22 * silver_sheen) / darkness, dur_s * 0.12, 4.10),
-    ]
-
-    two_pi = 2.0 * math.pi
-    bell_l = [0.0] * n
-    bell_r = [0.0] * n
-    for ratio, ma, md, beat in modes:
-        fa = root_hz * ratio
-        fb = fa + beat
-        pa = rng.uniform(0.0, two_pi)
-        pb = rng.uniform(0.0, two_pi)
-        da = two_pi * fa / SAMPLE_RATE
-        db = two_pi * fb / SAMPLE_RATE
-        for i in range(n):
-            t = i / SAMPLE_RATE
-            env = (1.0 - math.exp(-t / 0.0020)) * math.exp(-t / max(md, 0.02))
-            va = math.sin(pa)
-            vb = math.sin(pb)
-            bell_l[i] += (va * 0.70 + vb * 0.30) * env * ma
-            bell_r[i] += (va * 0.30 + vb * 0.70) * env * ma
-            pa += da
-            pb += db
-
-    # Crisp iron-clapper impact transient
-    clapper_n = min(n, int(0.020 * SAMPLE_RATE))
-    clap = [rng.uniform(-1.0, 1.0) * math.exp(-(i / SAMPLE_RATE) / 0.004) for i in range(clapper_n)]
-    clap_f = bandpass(clap, min(7200.0, root_hz * (12.0 + 4.0 * silver_sheen)), q=2.0)
-    mix_into(bell_l, clap_f, 0, 1.15)
-    mix_into(bell_r, clap_f, 0, 1.05)
-
-    peak_b = max(max((abs(v) for v in bell_l), default=0.0), max((abs(v) for v in bell_r), default=0.0), 1e-6)
-    sc = 0.92 / peak_b
-    for i in range(n):
-        tail = smoothstep(1.0, 0.80, i / max(n - 1, 1))
-        left[start_i + i] += bell_l[i] * sc * tail * amp
-        right[start_i + i] += bell_r[i] * sc * tail * amp
-
-
-# ---------------------------------------------------------------------------
-# Layer 6: Ominous audible cathedral choir / pipe-organ wrath swell
-# ---------------------------------------------------------------------------
-
-def add_wrath_choir(
-    left: list[float],
-    right: list[float],
-    start_s: float,
-    dur_s: float,
-    freqs: list[float],
-    amp: float,
-    vowel: str = "oh",
-    seed: int = 500,
-) -> None:
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
-    if n <= 0:
-        return
-
-    if vowel == "ah":
-        formants = [(560.0, 2.8, 0.85), (1120.0, 3.2, 0.62), (2480.0, 4.0, 0.28)]
-    elif vowel == "oo":
-        formants = [(320.0, 3.0, 0.90), (700.0, 3.4, 0.48), (2250.0, 4.2, 0.16)]
-    else:  # "oh"
-        formants = [(400.0, 2.9, 0.90), (790.0, 3.2, 0.56), (2360.0, 4.0, 0.24)]
-
-    voices_l = []
-    voices_r = []
-    for f in freqs:
-        for det_c, pan in [(-11.0, 0.12), (-3.0, 0.36), (3.5, 0.64), (11.5, 0.88)]:
-            voices_l.append((f * (2.0 ** (det_c / 1200.0)), rng.random(), 1.0 - pan))
-            voices_r.append((f * (2.0 ** ((-det_c * 0.92) / 1200.0)), rng.random(), pan))
-
-    raw_l = [0.0] * n
-    raw_r = [0.0] * n
-    norm = 1.0 / math.sqrt(max(len(voices_l), 1))
-    for i in range(n):
-        sl = 0.0
-        sr = 0.0
-        for idx, (freq, ph, pan_g) in enumerate(voices_l):
-            ph = (ph + freq / SAMPLE_RATE) % 1.0
-            voices_l[idx] = (freq, ph, pan_g)
-            sl += (2.0 * ph - 1.0) * pan_g
-        for idx, (freq, ph, pan_g) in enumerate(voices_r):
-            ph = (ph + freq / SAMPLE_RATE) % 1.0
-            voices_r[idx] = (freq, ph, pan_g)
-            sr += (2.0 * ph - 1.0) * pan_g
-        air = rng.uniform(-1.0, 1.0) * 0.14
-        raw_l[i] = (sl * norm) + air
-        raw_r[i] = (sr * norm) + air
-
-    out_l = [0.0] * n
-    out_r = [0.0] * n
-    for fhz, fq, fg in formants:
-        bl = bandpass(raw_l, fhz, q=fq)
-        br = bandpass(raw_r, fhz, q=fq)
-        for i in range(n):
-            out_l[i] += bl[i] * fg
-            out_r[i] += br[i] * fg
-
-    # Normalize choir bus cleanly so formant attenuation never buries it!
-    peak_w = max(max((abs(v) for v in out_l), default=0.0), max((abs(v) for v in out_r), default=0.0), 1e-6)
-    sc = 0.92 / peak_w
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-        env = (1.0 - math.exp(-t / 0.042)) * math.exp(-u * 1.45) * smoothstep(1.0, 0.72, u)
-        left[start_i + i] += out_l[i] * sc * env * amp
-        right[start_i + i] += out_r[i] * sc * env * amp
-
-
-# ---------------------------------------------------------------------------
-# Transparent active-RMS mastering (violent crack + sacred resonance)
-# ---------------------------------------------------------------------------
-
-def master_diablo(
-    left: list[float],
-    right: list[float],
-    target_rms: float = 0.21,
-    peak: float = 0.93,
-    limit_thresh: float = 0.74,
-) -> tuple[list[float], list[float]]:
+def master(left: list[float], right: list[float], target_rms: float = 0.20, peak: float = 0.92, thresh: float = 0.72) -> tuple[list[float], list[float]]:
     l = dc_block(left)
     r = dc_block(right)
     n = min(len(l), len(r))
     if n == 0:
         return l, r
-
-    raw_peak = max(max(abs(s) for s in l), max(abs(s) for s in r))
-    if raw_peak < 1e-6:
+    raw_pk = max(max(abs(v) for v in l), max(abs(v) for v in r))
+    if raw_pk < 1e-6:
         return l, r
-    gate = raw_peak * 0.025
-    sq_sum = 0.0
-    count = 0
+    gate = raw_pk * 0.025
+    sq = 0.0
+    cnt = 0
     for i in range(n):
         if abs(l[i]) >= gate or abs(r[i]) >= gate:
-            sq_sum += l[i] * l[i] + r[i] * r[i]
-            count += 2
-    active_rms = math.sqrt(sq_sum / max(count, 1))
-    gain = target_rms / max(active_rms, 1e-5)
-    if raw_peak * gain > 2.0:
-        gain = 2.0 / raw_peak
+            sq += l[i] * l[i] + r[i] * r[i]
+            cnt += 2
+    active_rms = math.sqrt(sq / max(cnt, 1))
+    gain = min(target_rms / max(active_rms, 1e-5), 1.95 / raw_pk)
 
-    def shape(x: float) -> float:
+    def lim(x: float) -> float:
         y = x * gain
         ay = abs(y)
-        if ay <= limit_thresh:
+        if ay <= thresh:
             return y
-        sign = 1.0 if y >= 0.0 else -1.0
-        excess = ay - limit_thresh
-        head = peak - limit_thresh
-        return sign * (limit_thresh + head * math.tanh(excess / max(head, 1e-4)))
+        sgn = 1.0 if y >= 0.0 else -1.0
+        head = peak - thresh
+        return sgn * (thresh + head * math.tanh((ay - thresh) / max(head, 1e-4)))
 
-    ol = [shape(s) for s in l]
-    or_ = [shape(s) for s in r]
-    m = max(max(abs(s) for s in ol), max(abs(s) for s in or_))
+    ol = [lim(v) for v in l]
+    or_ = [lim(v) for v in r]
+    m = max(max(abs(v) for v in ol), max(abs(v) for v in or_))
     if m > peak:
         s = peak / m
         ol = [v * s for v in ol]
         or_ = [v * s for v in or_]
-
-    fade_n = min(n, int(0.020 * SAMPLE_RATE))
+    fade_n = min(n, int(0.028 * SAMPLE_RATE))
     for i in range(fade_n):
         f = i / max(fade_n, 1)
         idx = n - 1 - i
@@ -707,97 +556,129 @@ def master_diablo(
 
 
 # ---------------------------------------------------------------------------
-# Cue builders: D-minor Wrath (Command) vs A-minor Smite (Righteousness)
+# Cue builders: Command (D1/D2) vs Righteousness (E1/E2) — zero bells!
 # ---------------------------------------------------------------------------
 
 def make_stack_sound(tier: int, profile: str) -> tuple[list[float], list[float]]:
     is_rgt = (profile == "righteousness")
-    seed_base = 7100 if is_rgt else 4100
+    seed_base = 8200 if is_rgt else 5200
 
     if is_rgt:
-        # Celestial Smite / Piercing High-Voltage Arc (A minor / silver steel)
-        buzz_hz = 104.0
-        bell_hz = 220.00      # A3
-        choir_freqs = [164.81, 220.00, 261.63, 329.63]  # E3-A3-C4-E4 piercing sacred Am
-        bright = 1.24
-        thunder_w = 1.08
-        bell_dark = 0.80
-        sheen = 1.0
+        # Celestial lightning storm — E1 thunder sub, E2-B2-E3 lower-octave trance choir
+        root_sub = 41.20
+        choir_pitches = [82.41, 123.47, 164.81]           # deep E2 power fifth
+        choir_full = [82.41, 123.47, 164.81, 196.00]      # dark Em add on Tier 3 / Unleash
+        bright = 1.18
     else:
-        # Solar Wrath / Golden Judgment (D minor / heavy molten bronze thunder)
-        buzz_hz = 68.0
-        bell_hz = 146.83      # D3
-        choir_freqs = [110.00, 146.83, 174.61, 220.00]  # A2-D3-F3-A3 dark wrathful Dm
+        # Solar judgment wrath — D1 thunder sub, D2-A2-D3 lower-octave trance choir
+        root_sub = 36.71
+        choir_pitches = [73.42, 110.00, 146.83]           # deep D2 power fifth
+        choir_full = [73.42, 110.00, 146.83, 174.61]      # dark Dm add on Tier 3 / Unleash
         bright = 0.96
-        thunder_w = 0.86
-        bell_dark = 1.15
-        sheen = 0.15
 
     if tier == 1:
-        # Crisp lightning spark-lash + distinct sacred iron bell ping + tight stone snap
-        dur = 0.74
+        dur = 0.95
         n = int(dur * SAMPLE_RATE)
-        l, r = [0.0] * n, [0.0] * n
-        add_air_snap(l, r, 0.000, 0.85, brightness=bright, seed=seed_base + 1, pan=-0.12 if not is_rgt else 0.12)
-        add_plasma_arc(l, r, 0.002, 0.28, buzz_hz * 1.10, 0.64, ferocity=0.82, brightness=bright, seed=seed_base + 2)
-        add_forked_crackle(l, r, 0.000, 0.42, 0.72, volley_rate=24.0, brightness=bright, seed=seed_base + 3, decay_exp=2.5)
-        add_thunder_roll(l, r, 0.000, 0.36, 0.32, weight=thunder_w, seed=seed_base + 4, num_fronts=2)
-        add_sanctum_bell(l, r, 0.004, 0.66, bell_hz * 2.0, 0.34, darkness=bell_dark, silver_sheen=sheen, seed=seed_base + 5)
-        l, r = cathedral_reverb(l, r, wet=0.28, rt60_s=0.82, damp_coeff=0.35, predelay_ms=10.0)
-        return master_diablo(l, r, target_rms=0.18, peak=0.89, limit_thresh=0.69)
+        surge_peak = 0.072
+        l, r, send_l, send_r = build_thunder_to_lightning_surge(
+            n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.14,
+            brightness=bright, intensity=0.55, seed=seed_base + 1,
+        )
+        cl, cr = build_trance_vocal_choir(
+            n, choir_pitches[:2], surge_peak_s=surge_peak, decay_s=0.30,
+            target_rms=0.070, bright_open=0.45, seed=seed_base + 2,
+        )
+        pl, pr = build_falling_particles(
+            n, start_s=surge_peak + 0.05, dur_s=0.60, density=46.0,
+            brightness=bright, target_rms=0.046, seed=seed_base + 3,
+        )
+        add_stereo(l, r, cl, cr)
+        add_stereo(l, r, pl, pr)
+        add_stereo(send_l, send_r, cl, cr, gain=0.80)
+        add_stereo(send_l, send_r, pl, pr, gain=0.90)
+        el, er = ping_pong_echo(send_l, send_r, delay_ms=125.0, feedback=0.38, mix=0.30)
+        vl, vr = vault_reverb(send_l, send_r, wet=0.28, rt60_s=0.84, damp=0.36)
+        add_stereo(l, r, el, er)
+        add_stereo(l, r, vl, vr)
+        return master(l, r, target_rms=0.19, peak=0.89, thresh=0.70)
 
     if tier == 2:
-        # Twin high-voltage arc discharge + solemn bronze bell + low thunder + ominous choir swell
-        dur = 1.02
+        dur = 1.32
         n = int(dur * SAMPLE_RATE)
-        l, r = [0.0] * n, [0.0] * n
-        add_air_snap(l, r, 0.000, 0.96, brightness=bright, seed=seed_base + 11, pan=-0.20)
-        add_air_snap(l, r, 0.044, 0.64, brightness=bright * 1.15, seed=seed_base + 12, pan=0.26)
-        add_plasma_arc(l, r, 0.000, 0.50, buzz_hz, 0.74, ferocity=0.95, brightness=bright, seed=seed_base + 13)
-        add_forked_crackle(l, r, 0.000, 0.72, 0.88, volley_rate=30.0, brightness=bright, seed=seed_base + 14, decay_exp=2.0)
-        add_thunder_roll(l, r, 0.004, 0.68, 0.44, weight=thunder_w, seed=seed_base + 15, num_fronts=3)
-        add_sanctum_bell(l, r, 0.008, 0.92, bell_hz * (1.498 if is_rgt else 1.0), 0.42, darkness=bell_dark, silver_sheen=sheen, seed=seed_base + 16)
-        add_wrath_choir(l, r, 0.018, 0.80, choir_freqs[:3], 0.40, vowel="oh", seed=seed_base + 17)
-        l, r = cathedral_reverb(l, r, wet=0.33, rt60_s=1.08, damp_coeff=0.33, predelay_ms=12.0)
-        return master_diablo(l, r, target_rms=0.20, peak=0.92, limit_thresh=0.73)
+        surge_peak = 0.095
+        l, r, send_l, send_r = build_thunder_to_lightning_surge(
+            n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.22,
+            brightness=bright, intensity=0.80, seed=seed_base + 11,
+        )
+        cl, cr = build_trance_vocal_choir(
+            n, choir_pitches, surge_peak_s=surge_peak, decay_s=0.44,
+            target_rms=0.092, bright_open=0.66, seed=seed_base + 12,
+        )
+        pl, pr = build_falling_particles(
+            n, start_s=surge_peak + 0.06, dur_s=0.90, density=66.0,
+            brightness=bright, target_rms=0.056, seed=seed_base + 13,
+        )
+        add_stereo(l, r, cl, cr)
+        add_stereo(l, r, pl, pr)
+        add_stereo(send_l, send_r, cl, cr, gain=0.88)
+        add_stereo(send_l, send_r, pl, pr, gain=0.98)
+        el, er = ping_pong_echo(send_l, send_r, delay_ms=145.0, feedback=0.44, mix=0.36)
+        vl, vr = vault_reverb(send_l, send_r, wet=0.34, rt60_s=1.08, damp=0.34)
+        add_stereo(l, r, el, er)
+        add_stereo(l, r, vl, vr)
+        return master(l, r, target_rms=0.21, peak=0.91, thresh=0.72)
 
     if tier == 3:
-        # FULL OVERCHARGE — Wrathful Heaven-Piercing Bolt!
-        # Sky-split snaps -> sputtering Tesla arcs + forked sparks -> cathedral bell + choir + rolling storm
-        dur = 1.46
+        dur = 1.88
         n = int(dur * SAMPLE_RATE)
-        l, r = [0.0] * n, [0.0] * n
-        add_air_snap(l, r, 0.000, 1.08, brightness=bright, seed=seed_base + 21, pan=-0.16)
-        add_air_snap(l, r, 0.036, 0.78, brightness=bright * 1.18, seed=seed_base + 22, pan=0.34)
-        add_air_snap(l, r, 0.140, 0.60, brightness=bright * 1.24, seed=seed_base + 23, pan=-0.40)
-        add_plasma_arc(l, r, 0.000, 0.84, buzz_hz * 0.96, 0.76, ferocity=1.10, brightness=bright, seed=seed_base + 24)
-        add_plasma_arc(l, r, 0.048, 0.62, buzz_hz * 1.92, 0.50, ferocity=0.98, brightness=bright * 1.2, seed=seed_base + 25)
-        add_forked_crackle(l, r, 0.000, 1.12, 1.02, volley_rate=38.0, brightness=bright, seed=seed_base + 26, decay_exp=1.70)
-        add_thunder_roll(l, r, 0.010, 1.08, 0.56, weight=thunder_w, seed=seed_base + 27, num_fronts=4)
-        add_sanctum_bell(l, r, 0.016, 1.34, bell_hz, 0.46, darkness=bell_dark * 0.95, silver_sheen=sheen, seed=seed_base + 28)
-        add_sanctum_bell(l, r, 0.026, 1.18, bell_hz * 2.0, 0.28, darkness=bell_dark * 0.85, silver_sheen=sheen, seed=seed_base + 29)
-        add_wrath_choir(l, r, 0.020, 1.20, choir_freqs, 0.58, vowel="ah", seed=seed_base + 30)
-        l, r = cathedral_reverb(l, r, wet=0.38, rt60_s=1.36, damp_coeff=0.31, predelay_ms=14.0)
-        return master_diablo(l, r, target_rms=0.22, peak=0.93, limit_thresh=0.74)
+        surge_peak = 0.125
+        l, r, send_l, send_r = build_thunder_to_lightning_surge(
+            n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.32,
+            brightness=bright * 1.04, intensity=1.10, seed=seed_base + 21,
+        )
+        cl, cr = build_trance_vocal_choir(
+            n, choir_full, surge_peak_s=surge_peak, decay_s=0.64,
+            target_rms=0.115, bright_open=0.84, seed=seed_base + 22,
+        )
+        pl, pr = build_falling_particles(
+            n, start_s=surge_peak + 0.08, dur_s=1.34, density=88.0,
+            brightness=bright * 1.06, target_rms=0.068, seed=seed_base + 23,
+        )
+        add_stereo(l, r, cl, cr)
+        add_stereo(l, r, pl, pr)
+        add_stereo(send_l, send_r, cl, cr, gain=0.92)
+        add_stereo(send_l, send_r, pl, pr, gain=1.06)
+        el, er = ping_pong_echo(send_l, send_r, delay_ms=165.0, feedback=0.48, mix=0.41)
+        vl, vr = vault_reverb(send_l, send_r, wet=0.40, rt60_s=1.36, damp=0.31)
+        add_stereo(l, r, el, er)
+        add_stereo(l, r, vl, vr)
+        return master(l, r, target_rms=0.22, peak=0.93, thresh=0.73)
 
-    # UNLEASH (tier == 4): FIST OF THE HEAVENS!
-    # Micro-choreographed: heaven splits (0ms) -> blazing forked descent -> bronze judgment + choir + storm!
-    dur = 1.68
+    # UNLEASH (tier == 4): Low tectonic thunder -> colossal wild power surge -> soaring trance choir -> cascading echo & embers!
+    dur = 2.15
     n = int(dur * SAMPLE_RATE)
-    l, r = [0.0] * n, [0.0] * n
-    add_air_snap(l, r, 0.000, 1.18, brightness=bright * 1.08, seed=seed_base + 41, pan=0.0)
-    add_air_snap(l, r, 0.024, 0.88, brightness=bright * 1.24, seed=seed_base + 42, pan=-0.46)
-    add_air_snap(l, r, 0.056, 0.80, brightness=bright * 1.20, seed=seed_base + 43, pan=0.46)
-    add_air_snap(l, r, 0.118, 0.64, brightness=bright * 1.28, seed=seed_base + 44, pan=-0.26)
-    add_plasma_arc(l, r, 0.000, 0.94, buzz_hz * 0.88, 0.84, ferocity=1.22, brightness=bright * 1.05, seed=seed_base + 45)
-    add_plasma_arc(l, r, 0.018, 0.72, buzz_hz * 1.98, 0.58, ferocity=1.12, brightness=bright * 1.22, seed=seed_base + 46)
-    add_forked_crackle(l, r, 0.000, 1.32, 1.12, volley_rate=44.0, brightness=bright * 1.08, seed=seed_base + 47, decay_exp=1.55)
-    add_thunder_roll(l, r, 0.014, 1.44, 0.66, weight=thunder_w * 0.92, seed=seed_base + 48, num_fronts=5)
-    add_sanctum_bell(l, r, 0.018, 1.54, bell_hz, 0.50, darkness=bell_dark * 0.90, silver_sheen=sheen, seed=seed_base + 49)
-    add_sanctum_bell(l, r, 0.028, 1.44, bell_hz * 1.498, 0.36, darkness=bell_dark * 0.85, silver_sheen=sheen, seed=seed_base + 50)
-    add_wrath_choir(l, r, 0.018, 1.34, choir_freqs, 0.68, vowel="ah", seed=seed_base + 51)
-    l, r = cathedral_reverb(l, r, wet=0.41, rt60_s=1.55, damp_coeff=0.30, predelay_ms=15.0)
-    return master_diablo(l, r, target_rms=0.23, peak=0.94, limit_thresh=0.75)
+    surge_peak = 0.145
+    l, r, send_l, send_r = build_thunder_to_lightning_surge(
+        n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.38,
+        brightness=bright * 1.08, intensity=1.28, seed=seed_base + 31,
+    )
+    cl, cr = build_trance_vocal_choir(
+        n, choir_full, surge_peak_s=surge_peak, decay_s=0.80,
+        target_rms=0.125, bright_open=0.92, seed=seed_base + 32,
+    )
+    pl, pr = build_falling_particles(
+        n, start_s=surge_peak + 0.08, dur_s=1.60, density=108.0,
+        brightness=bright * 1.08, target_rms=0.075, seed=seed_base + 33,
+    )
+    add_stereo(l, r, cl, cr)
+    add_stereo(l, r, pl, pr)
+    add_stereo(send_l, send_r, cl, cr, gain=0.95)
+    add_stereo(send_l, send_r, pl, pr, gain=1.10)
+    el, er = ping_pong_echo(send_l, send_r, delay_ms=178.0, feedback=0.52, mix=0.44)
+    vl, vr = vault_reverb(send_l, send_r, wet=0.44, rt60_s=1.55, damp=0.29)
+    add_stereo(l, r, el, er)
+    add_stereo(l, r, vl, vr)
+    return master(l, r, target_rms=0.23, peak=0.94, thresh=0.74)
 
 
 def write_ogg_stereo(path: str, left: list[float], right: list[float]) -> None:
@@ -839,8 +720,12 @@ def sound_stats(left: list[float], right: list[float]) -> str:
     crest_db = 20.0 * math.log10(max(peak, 1e-6) / max(rms, 1e-6))
     zcr = sum(1 for i in range(1, n) if (left[i] >= 0) != (left[i - 1] >= 0)) / (n / SAMPLE_RATE)
     diff = math.sqrt(sum((left[i] - right[i]) ** 2 for i in range(n)) / n)
-    dur = n / SAMPLE_RATE
-    return f"dur={dur:.2f}s peak={peak:.2f} rms={rms:.2f} crest={crest_db:.1f}dB zcr={zcr:.0f}Hz width={diff:.2f}"
+    # Check low-thunder-to-bright-lightning spectral trajectory (early vs surge ZCR)
+    a = min(n, int(0.06 * SAMPLE_RATE))
+    b = min(n, int(0.24 * SAMPLE_RATE))
+    zcr_early = sum(1 for i in range(1, max(a, 2)) if (left[i] >= 0) != (left[i - 1] >= 0)) / max(a / SAMPLE_RATE, 1e-4)
+    zcr_mid = sum(1 for i in range(max(a, 1), max(b, a + 2)) if (left[i] >= 0) != (left[i - 1] >= 0)) / max((b - a) / SAMPLE_RATE, 1e-4)
+    return f"dur={n/SAMPLE_RATE:.2f}s pk={peak:.2f} rms={rms:.2f} crest={crest_db:.1f}dB zcr={zcr_early:.0f}->{zcr_mid:.0f}->{zcr:.0f}Hz w={diff:.2f}"
 
 
 def generate_all(sound_dir: str) -> None:
