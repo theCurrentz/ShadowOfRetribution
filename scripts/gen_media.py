@@ -414,150 +414,294 @@ def apply_reverb(samples: list[float], wet: float = 0.28) -> list[float]:
     return out
 
 
-def normalize_soft(samples: list[float], peak: float = 0.86) -> list[float]:
+def soft_drive(x: float, drive: float = 2.4, asym: float = 0.14) -> float:
+    """Asymmetric tube/diode-style saturation for warm harmonic grit."""
+    y = x * drive + asym * (x * drive) * (x * drive)
+    return math.tanh(y) / math.tanh(drive)
+
+
+def normalize_punch(samples: list[float], drive: float = 1.6, peak: float = 0.90) -> list[float]:
     m = max((abs(s) for s in samples), default=1.0)
     if m < 1e-6:
         return samples
-    scale = peak / m
-    return [math.tanh(s * scale * 1.15) / math.tanh(1.15) * peak for s in samples]
+    gain = 1.0 / m
+    driven = [soft_drive(s * gain, drive=drive, asym=0.06) for s in samples]
+    m2 = max((abs(s) for s in driven), default=1.0)
+    scale = peak / m2
+    return [s * scale for s in driven]
 
 
-def add_bell_note(
-    buf: list[float],
-    start_s: float,
-    freq: float,
-    amp: float,
-    decay_s: float,
-    bright: float = 1.0,
-    attack_s: float = 0.008,
-) -> None:
-    """Add a luminous harmonic bell tone with subtle chorus detune."""
-    start_i = int(start_s * SAMPLE_RATE)
-    n = len(buf)
-    partials = [
-        (1.000, 1.00, 1.00),
-        (1.003, 0.28, 1.05),   # subtle shimmer chorus
-        (2.000, 0.42 * bright, 0.65),
-        (2.998, 0.22 * bright, 0.42),
-        (4.010, 0.14 * bright, 0.30),
-        (5.400, 0.06 * bright, 0.20),
-    ]
-    dur_s = min(decay_s * 5.0, (n - start_i) / SAMPLE_RATE)
-    if dur_s <= 0:
-        return
-    count = int(dur_s * SAMPLE_RATE)
-    two_pi = 2.0 * math.pi
-    for i in range(count):
-        t = i / SAMPLE_RATE
-        atk = 1.0 - math.exp(-t / max(attack_s, 0.001))
-        val = 0.0
-        for ratio, pamp, dscale in partials:
-            env = math.exp(-t / (decay_s * dscale))
-            val += math.sin(two_pi * freq * ratio * t) * pamp * env
-        buf[start_i + i] += val * atk * amp
+def biquad_bandpass_process(samples: list[float], f_start: float, f_end: float, q: float = 1.4, curve: float = 1.0) -> list[float]:
+    """Swept resonant state-variable bandpass filter for roaring energy sweeps."""
+    n = len(samples)
+    out = [0.0] * n
+    low = 0.0
+    band = 0.0
+    for i in range(n):
+        u = (i / max(n - 1, 1)) ** curve
+        fc = f_start + (f_end - f_start) * u
+        fc = max(40.0, min(fc, SAMPLE_RATE * 0.24))
+        f = 2.0 * math.sin(math.pi * fc / SAMPLE_RATE)
+        damp = 1.0 / max(q, 0.5)
+        x = samples[i]
+        low += f * band
+        high = x - low - damp * band
+        band += f * high
+        out[i] = band
+    return out
 
 
-def add_pad_swell(buf: list[float], start_s: float, freqs: list[float], amp: float, dur_s: float) -> None:
-    """Warm ethereal choir-like harmonic swell."""
-    start_i = int(start_s * SAMPLE_RATE)
-    count = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
-    two_pi = 2.0 * math.pi
-    for i in range(count):
-        t = i / SAMPLE_RATE
-        u = t / dur_s
-        env = math.sin(math.pi * clamp01(u)) ** 1.4
-        val = 0.0
-        for idx, f in enumerate(freqs):
-            det = 1.0 + (idx % 2 * 2 - 1) * 0.0022
-            val += (
-                0.65 * math.sin(two_pi * f * t)
-                + 0.35 * math.sin(two_pi * f * det * t)
-                + 0.16 * math.sin(two_pi * f * 2.0 * t)
-            )
-        buf[start_i + i] += (val / max(len(freqs), 1)) * env * amp
+def biquad_lowpass_process(samples: list[float], f_start: float, f_end: float, q: float = 1.1) -> list[float]:
+    """Swept resonant lowpass filter for heavy plasma warmth."""
+    n = len(samples)
+    out = [0.0] * n
+    low = 0.0
+    band = 0.0
+    for i in range(n):
+        u = i / max(n - 1, 1)
+        fc = max(45.0, min(f_start + (f_end - f_start) * u, SAMPLE_RATE * 0.24))
+        f = 2.0 * math.sin(math.pi * fc / SAMPLE_RATE)
+        damp = 1.0 / max(q, 0.5)
+        low += f * band
+        high = samples[i] - low - damp * band
+        band += f * high
+        out[i] = low
+    return out
 
 
-def add_shimmer_whoosh(buf: list[float], start_s: float, dur_s: float, amp: float, seed: int, brightness: float = 0.5) -> None:
-    """Silky bandpass-swept golden sparkle whoosh."""
+def band_noise(n: int, seed: int, f_start: float, f_end: float, q: float = 1.4, curve: float = 1.0) -> list[float]:
+    rng = random.Random(seed)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    return biquad_bandpass_process(raw, f_start, f_end, q=q, curve=curve)
+
+
+def add_crackle(buf: list[float], start_s: float, dur_s: float, amp: float, density: float, seed: int, bright: float = 1.0) -> None:
+    """Short electric plasma micro-arcs/pops for real grit and energy."""
     rng = random.Random(seed)
     start_i = int(start_s * SAMPLE_RATE)
-    count = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
-    lp1 = 0.0
-    lp2 = 0.0
-    for i in range(count):
-        u = i / max(count - 1, 1)
-        env = math.pow(clamp01(u / 0.18), 1.3) * math.exp(-max(0.0, u - 0.18) * 3.8)
-        white = rng.uniform(-1.0, 1.0)
-        # Sweep filter cutoff from crisp mid-high down gently
-        c1 = 0.10 + brightness * 0.25 * (1.0 - 0.65 * u)
-        lp1 += (white - lp1) * c1
-        hp = white - lp1
-        c2 = 0.04 + 0.18 * (1.0 - 0.5 * u)
-        lp2 += (hp - lp2) * c2
-        buf[start_i + i] += lp2 * env * amp
+    end_i = min(len(buf), start_i + int(dur_s * SAMPLE_RATE))
+    raw = [0.0] * (end_i - start_i)
+    pos = 0
+    while pos < len(raw):
+        gap = max(18, int(rng.expovariate(max(density, 1.0)) * SAMPLE_RATE))
+        pos += gap
+        if pos >= len(raw):
+            break
+        burst_len = rng.randint(4, 22)
+        polarity = 1.0 if rng.random() > 0.5 else -1.0
+        strength = rng.uniform(0.35, 1.0)
+        for j in range(min(burst_len, len(raw) - pos)):
+            env = math.exp(-j / (burst_len * 0.42))
+            raw[pos + j] += polarity * strength * env * (1.0 if j % 2 == 0 else -0.6)
+    filt = biquad_bandpass_process(raw, 1800.0 * bright, 5200.0 * bright, q=1.1)
+    for i, val in enumerate(filt):
+        u = i / max(len(filt) - 1, 1)
+        env = math.sin(math.pi * clamp01(u)) ** 0.55
+        buf[start_i + i] += val * env * amp
+
+
+def add_power_saw(
+    buf: list[float],
+    start_s: float,
+    dur_s: float,
+    f_start: float,
+    f_end: float,
+    amp: float,
+    detune_cents: float = 14.0,
+    drive: float = 2.6,
+    filter_lo: float = 260.0,
+    filter_hi: float = 2200.0,
+    q: float = 2.0,
+    curve: float = 0.75,
+    attack_s: float = 0.012,
+    release_exp: float = 2.8,
+) -> None:
+    """Detuned dual-saw + sub-square grit surge swept through a resonant lowpass filter."""
+    start_i = int(start_s * SAMPLE_RATE)
+    n = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
+    if n <= 0:
+        return
+    det_ratio = 2.0 ** (detune_cents / 1200.0)
+    raw = [0.0] * n
+    p1 = 0.0
+    p2 = 0.37
+    p3 = 0.71
+    psub = 0.0
+    fm_phase = 0.0
+    two_pi = 2.0 * math.pi
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = i / max(n - 1, 1)
+        fc = f_start + (f_end - f_start) * (u ** curve)
+        # Tiny electric wobble via fast FM
+        wob = 1.0 + 0.012 * math.sin(fm_phase)
+        fm_phase += two_pi * (38.0 + 22.0 * u) / SAMPLE_RATE
+        f_inst = fc * wob
+        p1 = (p1 + f_inst / SAMPLE_RATE) % 1.0
+        p2 = (p2 + (f_inst * det_ratio) / SAMPLE_RATE) % 1.0
+        p3 = (p3 + (f_inst / det_ratio) / SAMPLE_RATE) % 1.0
+        psub = (psub + (f_inst * 0.5) / SAMPLE_RATE) % 1.0
+        saw = ((2.0 * p1 - 1.0) + (2.0 * p2 - 1.0) + (2.0 * p3 - 1.0)) / 3.0
+        sub = 0.42 if psub < 0.5 else -0.42
+        # Ring-mod edge for metallic holy-steel bite
+        edge = saw * (0.78 + 0.38 * math.sin(two_pi * f_inst * 1.498 * t))
+        raw[i] = soft_drive(edge * 0.78 + sub * 0.42, drive=drive)
+
+    filtered = biquad_lowpass_process(raw, filter_lo, filter_hi, q=q)
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = i / max(n - 1, 1)
+        atk = 1.0 - math.exp(-t / max(attack_s, 0.001))
+        rel = math.exp(-max(0.0, u - 0.16) * release_exp)
+        tail = smoothstep(1.0, 0.86, u)
+        buf[start_i + i] += filtered[i] * atk * rel * tail * amp
+
+
+def add_kinetic_punch(buf: list[float], start_s: float, dur_s: float, f_start: float, f_end: float, amp: float, grit: float = 0.35) -> None:
+    """Chest-thumping transient impact drop (NOT a musical note)."""
+    start_i = int(start_s * SAMPLE_RATE)
+    n = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
+    if n <= 0:
+        return
+    two_pi = 2.0 * math.pi
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = i / max(n - 1, 1)
+        freq = f_end + (f_start - f_end) * math.exp(-t * 24.0)
+        phase += two_pi * freq / SAMPLE_RATE
+        env = (1.0 - math.exp(-t / 0.0025)) * math.exp(-t * (6.5 + 3.0 * u))
+        sig = math.sin(phase) + grit * (1.0 if math.sin(phase) >= 0 else -1.0) * 0.35
+        buf[start_i + i] += soft_drive(sig, drive=2.2) * env * amp
+
+
+def add_noise_roar(buf: list[float], start_s: float, dur_s: float, f_start: float, f_end: float, amp: float, seed: int, q: float = 1.3, attack_s: float = 0.015, decay_exp: float = 3.2, curve: float = 0.8) -> None:
+    start_i = int(start_s * SAMPLE_RATE)
+    n = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
+    if n <= 0:
+        return
+    filt = band_noise(n, seed, f_start, f_end, q=q, curve=curve)
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = i / max(n - 1, 1)
+        atk = 1.0 - math.exp(-t / max(attack_s, 0.001))
+        rel = math.exp(-max(0.0, u - 0.14) * decay_exp)
+        tail = smoothstep(1.0, 0.82, u)
+        buf[start_i + i] += filt[i] * atk * rel * tail * amp
+
+
+def add_transient_snap(buf: list[float], start_s: float, amp: float, seed: int, bright: float = 1.0) -> None:
+    """Crisp micro-impact click/spark at t=0 so every stack locks in with authority."""
+    n = int(0.045 * SAMPLE_RATE)
+    start_i = int(start_s * SAMPLE_RATE)
+    n = min(n, len(buf) - start_i)
+    filt = band_noise(n, seed, 2400.0 * bright, 900.0 * bright, q=1.0)
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        env = math.exp(-t / 0.009)
+        buf[start_i + i] += soft_drive(filt[i] * 2.2, drive=2.5) * env * amp
 
 
 def make_stack_sound(tier: int, profile: str) -> list[float]:
-    """Synthesize holy chime cues for stacks 1, 2, 3 and unleash burst."""
+    """Synthesize gritty, high-energy power-surge SFX (no musical sine chimes!).
+
+    command       = heavier molten solar fire / plasma furnace
+    righteousness = tighter crackling celestial lightning / arc energy
+    """
     is_rgt = (profile == "righteousness")
-    # Command: warm D-major solar bells; Righteousness: brighter E-major celestial chimes
-    base_root = 659.25 if is_rgt else 587.33  # E5 vs D5
-    bright = 1.18 if is_rgt else 0.90
+    seed_base = 700 if is_rgt else 400
+    f_mul = 1.24 if is_rgt else 1.0
+    bright = 1.32 if is_rgt else 0.92
+    detune = 18.0 if is_rgt else 12.0
 
     if tier == 1:
-        dur = 0.72
+        # Tight tactile charge lock-in: crisp spark snap + short gritty conduit pulse
+        dur = 0.34
         buf = [0.0] * int(dur * SAMPLE_RATE)
-        add_bell_note(buf, 0.00, base_root, 0.48, 0.22, bright=bright)
-        add_bell_note(buf, 0.03, base_root * 2.0, 0.16, 0.14, bright=bright * 1.1)
-        buf = apply_reverb(buf, wet=0.22)
-        return normalize_soft(buf, 0.58)
+        add_kinetic_punch(buf, 0.00, 0.14, 155 * f_mul, 54, 0.56, grit=0.28)
+        add_transient_snap(buf, 0.00, 0.38, seed_base + 1, bright=bright)
+        add_power_saw(
+            buf, 0.00, 0.28,
+            f_start=92 * f_mul, f_end=150 * f_mul,
+            amp=0.55, detune_cents=detune, drive=2.5,
+            filter_lo=260 * bright, filter_hi=1250 * bright, q=2.2,
+            attack_s=0.008, release_exp=4.4,
+        )
+        add_noise_roar(buf, 0.00, 0.26, 480 * bright, 1450 * bright, 0.30, seed_base + 2, q=1.8, attack_s=0.010, decay_exp=4.2)
+        add_crackle(buf, 0.01, 0.20, 0.26, density=55.0, seed=seed_base + 3, bright=bright)
+        buf = apply_reverb(buf, wet=0.10)
+        return normalize_punch(buf, drive=1.45, peak=0.72)
 
     if tier == 2:
-        dur = 0.90
+        # Stronger rising energy surge: punch + roaring upward sweep + crackling arc tail
+        dur = 0.44
         buf = [0.0] * int(dur * SAMPLE_RATE)
-        add_bell_note(buf, 0.00, base_root, 0.34, 0.24, bright=bright)
-        add_bell_note(buf, 0.045, base_root * 1.498, 0.46, 0.28, bright=bright * 1.08)
-        add_bell_note(buf, 0.075, base_root * 2.996, 0.14, 0.16, bright=bright)
-        buf = apply_reverb(buf, wet=0.28)
-        return normalize_soft(buf, 0.68)
+        add_kinetic_punch(buf, 0.00, 0.18, 195 * f_mul, 58, 0.66, grit=0.40)
+        add_transient_snap(buf, 0.00, 0.46, seed_base + 11, bright=bright * 1.1)
+        add_power_saw(
+            buf, 0.00, 0.38,
+            f_start=112 * f_mul, f_end=235 * f_mul,
+            amp=0.72, detune_cents=detune + 4, drive=3.0,
+            filter_lo=340 * bright, filter_hi=2150 * bright, q=2.4,
+            attack_s=0.010, release_exp=3.4,
+        )
+        add_noise_roar(buf, 0.00, 0.36, 560 * bright, 2600 * bright, 0.42, seed_base + 12, q=1.6, attack_s=0.012, decay_exp=3.5)
+        add_crackle(buf, 0.01, 0.32, 0.38, density=82.0, seed=seed_base + 13, bright=bright * 1.1)
+        buf = apply_reverb(buf, wet=0.13)
+        return normalize_punch(buf, drive=1.65, peak=0.80)
 
     if tier == 3:
-        dur = 1.48
+        # FULL OVERCHARGE / POWER SURGE! Visceral ignition + climbing turbine roar + razor crackle
+        dur = 0.68
         buf = [0.0] * int(dur * SAMPLE_RATE)
-        # Resonant holy major-9th bell arpeggio + ethereal swell
-        add_bell_note(buf, 0.00, base_root * 0.5, 0.32, 0.62, bright=bright * 0.7, attack_s=0.015)
-        add_bell_note(buf, 0.00, base_root, 0.42, 0.44, bright=bright)
-        add_bell_note(buf, 0.035, base_root * 1.2599, 0.38, 0.48, bright=bright)  # major 3rd
-        add_bell_note(buf, 0.070, base_root * 1.4983, 0.44, 0.52, bright=bright * 1.08)  # 5th
-        add_bell_note(buf, 0.105, base_root * 2.0, 0.42, 0.58, bright=bright * 1.15)  # octave
-        add_bell_note(buf, 0.130, base_root * 2.5198, 0.22, 0.40, bright=bright * 1.25)  # shimmering 10th
-        add_pad_swell(buf, 0.00, [base_root * 0.5, base_root, base_root * 1.4983], 0.22, 1.05)
-        add_shimmer_whoosh(buf, 0.00, 0.60, 0.18, seed=103 if is_rgt else 101, brightness=0.85 if is_rgt else 0.55)
-        buf = apply_reverb(buf, wet=0.36)
-        return normalize_soft(buf, 0.84)
+        # Dual punch: deep initial slam + secondary lock-on thump at 0.16s
+        add_kinetic_punch(buf, 0.00, 0.28, 220 * f_mul, 44, 0.88, grit=0.52)
+        add_kinetic_punch(buf, 0.16, 0.24, 280 * f_mul, 68, 0.52, grit=0.45)
+        add_transient_snap(buf, 0.00, 0.62, seed_base + 21, bright=bright * 1.25)
+        # Lower furnace body
+        add_power_saw(
+            buf, 0.00, 0.62,
+            f_start=88 * f_mul, f_end=265 * f_mul,
+            amp=0.86, detune_cents=detune + 8, drive=3.6,
+            filter_lo=280 * bright, filter_hi=3100 * bright, q=2.6,
+            curve=0.65, attack_s=0.009, release_exp=2.8,
+        )
+        # Higher aggressive harmonic bite surging slightly behind
+        add_power_saw(
+            buf, 0.08, 0.50,
+            f_start=176 * f_mul, f_end=410 * f_mul,
+            amp=0.54, detune_cents=detune + 14, drive=3.2,
+            filter_lo=680 * bright, filter_hi=4200 * bright, q=2.8,
+            curve=0.70, attack_s=0.015, release_exp=3.0,
+        )
+        # Roaring plasma jet sweeping up then sizzling out
+        add_noise_roar(buf, 0.00, 0.56, 360 * bright, 3400 * bright, 0.62, seed_base + 22, q=1.4, attack_s=0.012, decay_exp=2.9)
+        add_noise_roar(buf, 0.08, 0.42, 1600 * bright, 5200 * bright, 0.34, seed_base + 23, q=2.2, attack_s=0.018, decay_exp=3.4)
+        add_crackle(buf, 0.00, 0.58, 0.56, density=120.0, seed=seed_base + 24, bright=bright * 1.2)
+        buf = apply_reverb(buf, wet=0.16)
+        return normalize_punch(buf, drive=1.95, peak=0.90)
 
-    # Unleash (tier == 4): dramatic radiant release!
-    dur = 1.22
+    # UNLEASH (tier == 4): violent plasma arc detonation & sweeping shockwave discharge!
+    dur = 0.64
     buf = [0.0] * int(dur * SAMPLE_RATE)
-    add_shimmer_whoosh(buf, 0.00, 0.72, 0.52, seed=211 if is_rgt else 209, brightness=0.95 if is_rgt else 0.62)
-    # Warm low holy sub-boom dropping subtly for impact weight
-    sub_n = int(0.42 * SAMPLE_RATE)
-    two_pi = 2.0 * math.pi
-    f0 = 155.0 if is_rgt else 138.0
-    phase = 0.0
-    for i in range(sub_n):
-        t = i / SAMPLE_RATE
-        freq = f0 * math.exp(-t * 2.8) + 52.0
-        phase += two_pi * freq / SAMPLE_RATE
-        env = (1.0 - math.exp(-t / 0.006)) * math.exp(-t / 0.15)
-        buf[i] += math.sin(phase) * env * 0.42
-    # Sparkling ascending discharge burst
-    add_bell_note(buf, 0.00, base_root * 1.4983, 0.40, 0.34, bright=bright * 1.2, attack_s=0.003)
-    add_bell_note(buf, 0.025, base_root * 2.0, 0.46, 0.38, bright=bright * 1.25, attack_s=0.003)
-    add_bell_note(buf, 0.055, base_root * 2.9966, 0.34, 0.42, bright=bright * 1.30, attack_s=0.003)
-    add_bell_note(buf, 0.090, base_root * 4.0, 0.18, 0.32, bright=bright * 1.35, attack_s=0.003)
-    buf = apply_reverb(buf, wet=0.38)
-    return normalize_soft(buf, 0.88)
+    # Huge sharp crack + massive low shockwave drop
+    add_kinetic_punch(buf, 0.00, 0.36, 260 * f_mul, 36, 1.00, grit=0.65)
+    add_transient_snap(buf, 0.00, 0.85, seed_base + 31, bright=bright * 1.4)
+    # Downward-ripping overloaded plasma core
+    add_power_saw(
+        buf, 0.00, 0.54,
+        f_start=340 * f_mul, f_end=64 * f_mul,
+        amp=0.88, detune_cents=detune + 18, drive=4.0,
+        filter_lo=3800 * bright, filter_hi=320 * bright, q=2.2,
+        curve=0.55, attack_s=0.003, release_exp=3.1,
+    )
+    # Ferocious broadband shockwave roar sweeping downward
+    add_noise_roar(buf, 0.00, 0.56, 4400 * bright, 420 * bright, 0.84, seed_base + 32, q=1.1, attack_s=0.003, decay_exp=2.7, curve=0.55)
+    add_noise_roar(buf, 0.00, 0.44, 1800 * bright, 260 * bright, 0.54, seed_base + 33, q=1.6, attack_s=0.004, decay_exp=3.2, curve=0.6)
+    # Scattered post-detonation ember crackles
+    add_crackle(buf, 0.00, 0.52, 0.68, density=145.0, seed=seed_base + 34, bright=bright * 1.25)
+    buf = apply_reverb(buf, wet=0.18)
+    return normalize_punch(buf, drive=2.10, peak=0.92)
 
 
 def write_ogg(path: str, samples: list[float]) -> None:
@@ -587,63 +731,77 @@ def write_ogg(path: str, samples: list[float]) -> None:
             os.remove(wav_path)
 
 
+def sound_stats(samples: list[float]) -> str:
+    n = len(samples)
+    if n == 0:
+        return "empty"
+    peak = max(abs(s) for s in samples)
+    rms = math.sqrt(sum(s * s for s in samples) / n)
+    zcr = sum(1 for i in range(1, n) if (samples[i] >= 0) != (samples[i - 1] >= 0)) / (n / SAMPLE_RATE)
+    dur = n / SAMPLE_RATE
+    return f"dur={dur:.2f}s peak={peak:.2f} rms={rms:.2f} zcr={zcr:.0f}Hz"
+
+
 def main() -> None:
+    import sys
+
+    sounds_only = "--sounds-only" in sys.argv[1:]
     os.makedirs(MEDIA_DIR, exist_ok=True)
     os.makedirs(SOUND_DIR, exist_ok=True)
     preview_dir = os.environ.get("SOR_PREVIEW_DIR")
     if preview_dir:
         os.makedirs(preview_dir, exist_ok=True)
 
-    textures = [
-        ("arc_base", 256, 512, gen_arc_base(256, 512)),
-        ("arc_runes", 256, 512, gen_arc_runes(256, 512)),
-        ("arc_flare", 256, 512, gen_arc_flare(256, 512)),
-        ("halo_burst", 256, 256, gen_halo_burst(256)),
-        ("spark", 64, 64, gen_spark(64)),
-        ("mote", 64, 64, gen_mote(64)),
-        ("pip_diamond", 64, 64, gen_pip_diamond(64, hollow=False)),
-        ("pip_diamond_bg", 64, 64, gen_pip_diamond(64, hollow=True)),
-    ]
+    if not sounds_only:
+        textures = [
+            ("arc_base", 256, 512, gen_arc_base(256, 512)),
+            ("arc_runes", 256, 512, gen_arc_runes(256, 512)),
+            ("arc_flare", 256, 512, gen_arc_flare(256, 512)),
+            ("halo_burst", 256, 256, gen_halo_burst(256)),
+            ("spark", 64, 64, gen_spark(64)),
+            ("mote", 64, 64, gen_mote(64)),
+            ("pip_diamond", 64, 64, gen_pip_diamond(64, hollow=False)),
+            ("pip_diamond_bg", 64, 64, gen_pip_diamond(64, hollow=True)),
+        ]
 
-    for name, w, h, px in textures:
-        out_tga = os.path.join(MEDIA_DIR, f"{name}.tga")
-        write_tga(out_tga, w, h, px)
-        print(f"wrote {out_tga} ({w}x{h})")
+        for name, w, h, px in textures:
+            out_tga = os.path.join(MEDIA_DIR, f"{name}.tga")
+            write_tga(out_tga, w, h, px)
+            print(f"wrote {out_tga} ({w}x{h})")
+            if preview_dir:
+                write_png_preview(os.path.join(preview_dir, f"{name}.png"), w, h, px)
+
         if preview_dir:
-            write_png_preview(os.path.join(preview_dir, f"{name}.png"), w, h, px)
-
-    # Also render a composite tinted preview (left golden Command + right azure Righteousness) if requested.
-    if preview_dir:
-        cw, ch = 600, 512
-        comp = [(0.04, 0.04, 0.06, 1.0)] * (cw * ch)
-        tex_map = {name: (w, h, px) for name, w, h, px in textures}
-        for side, ox, mirror, col, core_col in [
-            ("left", 16, False, (1.0, 0.72, 0.16), (1.0, 0.96, 0.76)),
-            ("right", 328, True, (0.56, 0.85, 1.0), (0.96, 0.99, 1.0)),
-        ]:
-            for lname, gain, lcol in [
-                ("arc_flare", 0.85, col),
-                ("arc_base", 1.00, core_col),
-                ("arc_runes", 0.80, col),
+            cw, ch = 600, 512
+            comp = [(0.04, 0.04, 0.06, 1.0)] * (cw * ch)
+            tex_map = {name: (w, h, px) for name, w, h, px in textures}
+            for side, ox, mirror, col, core_col in [
+                ("left", 16, False, (1.0, 0.72, 0.16), (1.0, 0.96, 0.76)),
+                ("right", 328, True, (0.56, 0.85, 1.0), (0.96, 0.99, 1.0)),
             ]:
-                tw, th, tpx = tex_map[lname]
-                for y in range(th):
-                    for x in range(tw):
-                        sx = (tw - 1 - x) if mirror else x
-                        _, _, _, a = tpx[y * tw + sx]
-                        if a <= 0.0:
-                            continue
-                        dx = ox + x
-                        if 0 <= dx < cw:
-                            br, bg, bb, _ = comp[y * cw + dx]
-                            add = a * gain
-                            comp[y * cw + dx] = (
-                                clamp01(br + lcol[0] * add),
-                                clamp01(bg + lcol[1] * add),
-                                clamp01(bb + lcol[2] * add),
-                                1.0,
-                            )
-        write_png_preview(os.path.join(preview_dir, "composite_preview.png"), cw, ch, comp)
+                for lname, gain, lcol in [
+                    ("arc_flare", 0.85, col),
+                    ("arc_base", 1.00, core_col),
+                    ("arc_runes", 0.80, col),
+                ]:
+                    tw, th, tpx = tex_map[lname]
+                    for y in range(th):
+                        for x in range(tw):
+                            sx = (tw - 1 - x) if mirror else x
+                            _, _, _, a = tpx[y * tw + sx]
+                            if a <= 0.0:
+                                continue
+                            dx = ox + x
+                            if 0 <= dx < cw:
+                                br, bg, bb, _ = comp[y * cw + dx]
+                                add = a * gain
+                                comp[y * cw + dx] = (
+                                    clamp01(br + lcol[0] * add),
+                                    clamp01(bg + lcol[1] * add),
+                                    clamp01(bb + lcol[2] * add),
+                                    1.0,
+                                )
+            write_png_preview(os.path.join(preview_dir, "composite_preview.png"), cw, ch, comp)
 
     sounds = [
         ("stack_1_command", 1, "command"),
@@ -656,9 +814,10 @@ def main() -> None:
         ("unleash_righteousness", 4, "righteousness"),
     ]
     for name, tier, profile in sounds:
+        samples = make_stack_sound(tier, profile)
         out_ogg = os.path.join(SOUND_DIR, f"{name}.ogg")
-        write_ogg(out_ogg, make_stack_sound(tier, profile))
-        print(f"wrote {out_ogg}")
+        write_ogg(out_ogg, samples)
+        print(f"wrote {name}.ogg ({sound_stats(samples)})")
 
 
 if __name__ == "__main__":
