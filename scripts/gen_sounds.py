@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Procedural Holy Wrath sound engine for Shadow of Retribution.
+"""Procedural HOLY WRATH sound engine for Shadow of Retribution.
 
-Cohesive 3-layer + trail architecture (every layer locked to one root note
-and one low-to-high energy arc):
-  1. Low Thunder -> Bright Lightning Power Surge
-     Deep tuned storm impact (0 ms) crossfading smoothly (zero Q resonance)
-     into a blinding high-voltage lightning crackle with a wild jagged release.
-  2. Lower-Octave Modern-Trance Vocal Choir
-     Deep D2/E2 stereo-unison glottal ensemble through warm low-Q OO/OH/AH
-     vocal formants — velvety, tucked beneath the surge (zero bells/piano).
-  3. Wild Trail: Stereo Ping-Pong Echo + Dark Vault Reverb + Falling Particles
-     Echoing release tail showered with delicate high-frequency falling spark
-     dust fading naturally into silence.
+Mix hierarchy (front -> back):
+  1. CHOIR (lead)   Ensemble formant choir. Band-limited vowel wavetables
+                    (additive harmonics shaped by real male/alto formant
+                    envelopes), 5 detuned voices per note with vibrato,
+                    pitch drift, onset jitter, and formant breath noise.
+                    Vowel morphs "OH" -> "AH" as the hit blooms.
+  2. THUNDER (low)  Dry sub + brown-noise boom under 160 Hz. Felt, not heard.
+  3. STRIKE (top)   One short, controlled lightning crack. Not a noise bed.
+  4. AFTERGLOW      Quiet tail: glassy pitched sparks falling through the
+                    chord + sparse electric crackle, sent to ping-pong echo.
+  5. SPACE          Long cathedral FDN reverb on everything but the thunder.
 
-Pure stdlib Python + ffmpeg (Vorbis 192k stereo).
+Missile Barrage-style proc arc: impact -> shimmering bloom -> echoing
+sparkle tail. Pure stdlib Python + ffmpeg (Vorbis 192k stereo).
 """
 
 from __future__ import annotations
@@ -27,683 +28,529 @@ import tempfile
 import wave
 
 SAMPLE_RATE = 44100
+TWO_PI = 2.0 * math.pi
 
 
 def clamp01(v: float) -> float:
-    if v <= 0.0:
-        return 0.0
-    if v >= 1.0:
-        return 1.0
-    return v
+    return 0.0 if v <= 0.0 else (1.0 if v >= 1.0 else v)
 
 
-def smoothstep(edge0: float, edge1: float, x: float) -> float:
-    if edge0 == edge1:
+def smoothstep(e0: float, e1: float, x: float) -> float:
+    if e0 == e1:
         return 0.0
-    t = clamp01((x - edge0) / (edge1 - edge0))
+    t = clamp01((x - e0) / (e1 - e0))
     return t * t * (3.0 - 2.0 * t)
 
 
 # ---------------------------------------------------------------------------
-# Clean static filters (no resonant filter sweeps!)
+# Filters
 # ---------------------------------------------------------------------------
 
-def dc_block(samples: list[float], cutoff_hz: float = 22.0) -> list[float]:
-    r = math.exp(-2.0 * math.pi * cutoff_hz / SAMPLE_RATE)
-    out = [0.0] * len(samples)
+def dc_block(x: list[float], hz: float = 20.0) -> list[float]:
+    r = math.exp(-TWO_PI * hz / SAMPLE_RATE)
+    out = [0.0] * len(x)
     xp = yp = 0.0
-    for i, x in enumerate(samples):
-        y = x - xp + r * yp
-        xp, yp = x, y
+    for i, v in enumerate(x):
+        y = v - xp + r * yp
+        xp, yp = v, y
         out[i] = y
     return out
 
 
-def biquad(samples: list[float], b0: float, b1: float, b2: float, a0: float, a1: float, a2: float) -> list[float]:
-    ib0, ib1, ib2 = b0 / a0, b1 / a0, b2 / a0
-    ia1, ia2 = a1 / a0, a2 / a0
+def _biquad(x, b0, b1, b2, a0, a1, a2):
+    b0, b1, b2, a1, a2 = b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0
     x1 = x2 = y1 = y2 = 0.0
-    out = [0.0] * len(samples)
-    for i, x0 in enumerate(samples):
-        y0 = ib0 * x0 + ib1 * x1 + ib2 * x2 - ia1 * y1 - ia2 * y2
-        x2, x1 = x1, x0
-        y2, y1 = y1, y0
+    out = [0.0] * len(x)
+    for i, x0 in enumerate(x):
+        y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1, y2, y1 = x1, x0, y1, y0
         out[i] = y0
     return out
 
 
-def lowpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
-    w0 = 2.0 * math.pi * max(24.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
-    c = math.cos(w0)
-    a = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad(samples, (1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + a, -2.0 * c, 1.0 - a)
+def lowpass(x, hz, q=0.707):
+    w = TWO_PI * max(20.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
+    c, a = math.cos(w), math.sin(w) / (2.0 * q)
+    return _biquad(x, (1 - c) / 2, 1 - c, (1 - c) / 2, 1 + a, -2 * c, 1 - a)
 
 
-def highpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
-    w0 = 2.0 * math.pi * max(18.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
-    c = math.cos(w0)
-    a = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad(samples, (1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + a, -2.0 * c, 1.0 - a)
+def highpass(x, hz, q=0.707):
+    w = TWO_PI * max(20.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
+    c, a = math.cos(w), math.sin(w) / (2.0 * q)
+    return _biquad(x, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a)
 
 
-def bandpass(samples: list[float], hz: float, q: float = 1.8) -> list[float]:
-    w0 = 2.0 * math.pi * max(30.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
-    c = math.cos(w0)
-    a = math.sin(w0) / (2.0 * max(q, 0.1))
-    return biquad(samples, a, 0.0, -a, 1.0 + a, -2.0 * c, 1.0 - a)
+def bandpass(x, hz, q=1.0):
+    w = TWO_PI * max(20.0, min(hz, SAMPLE_RATE * 0.46)) / SAMPLE_RATE
+    c, a = math.cos(w), math.sin(w) / (2.0 * q)
+    return _biquad(x, a, 0.0, -a, 1 + a, -2 * c, 1 - a)
 
 
-def norm_stereo(left: list[float], right: list[float], target_rms: float, max_peak: float = 1.05) -> tuple[list[float], list[float]]:
-    n = min(len(left), len(right))
-    if n == 0:
-        return left, right
-    rms = math.sqrt((sum(v * v for v in left) + sum(v * v for v in right)) / (2.0 * n))
-    if rms < 1e-6:
-        return left, right
-    pk = max(max(abs(v) for v in left), max(abs(v) for v in right), 1e-6)
-    g = target_rms / rms
-    # Prevent sparse transient bursts from blowing up to 4-5x full scale and starving choir/thunder!
-    if pk * g > max_peak:
-        g = max_peak / pk
-    return [v * g for v in left], [v * g for v in right]
+def rms_of(l, r):
+    n = max(1, min(len(l), len(r)))
+    return math.sqrt((sum(v * v for v in l) + sum(v * v for v in r)) / (2 * n))
 
 
-def add_stereo(dst_l: list[float], dst_r: list[float], src_l: list[float], src_r: list[float], start_i: int = 0, gain: float = 1.0) -> None:
-    n = min(len(src_l), len(src_r), len(dst_l) - start_i, len(dst_r) - start_i)
-    if n <= 0 or gain == 0.0:
-        return
-    for i in range(n):
-        dst_l[start_i + i] += src_l[i] * gain
-        dst_r[start_i + i] += src_r[i] * gain
+def scale_to(l, r, target_rms, max_peak=1.0):
+    rm = rms_of(l, r)
+    if rm < 1e-9:
+        return l, r
+    pk = max(max(abs(v) for v in l), max(abs(v) for v in r))
+    g = min(target_rms / rm, max_peak / max(pk, 1e-9))
+    return [v * g for v in l], [v * g for v in r]
 
 
-def _brown(n: int, rng: random.Random) -> list[float]:
-    out = [0.0] * n
-    acc = 0.0
-    for i in range(n):
-        acc = acc * 0.991 + rng.uniform(-1.0, 1.0) * 0.16
-        out[i] = max(-1.0, min(1.0, acc))
-    return out
+def mix(dl, dr, sl, sr, gain=1.0, start=0):
+    n = min(len(sl), len(dl) - start)
+    for i in range(max(0, n)):
+        dl[start + i] += sl[i] * gain
+        dr[start + i] += sr[i] * gain
 
 
 # ---------------------------------------------------------------------------
-# Layer 1: Low Thunder -> Bright Lightning Power Surge + Wild Release
+# 1. Ensemble formant choir
 # ---------------------------------------------------------------------------
 
-def build_thunder_to_lightning_surge(
+# (freq, bandwidth, amplitude) — classic choir formant data
+VOWELS = {
+    "ah": [(730, 90, 1.00), (1090, 110, 0.50), (2440, 160, 0.22), (3400, 250, 0.12), (4500, 300, 0.05)],
+    "oh": [(500, 80, 1.00), (850, 100, 0.42), (2500, 140, 0.10), (3300, 220, 0.06), (4300, 280, 0.03)],
+    "oo": [(330, 70, 1.00), (720, 90, 0.25), (2400, 140, 0.05), (3200, 200, 0.03), (4200, 260, 0.015)],
+    "eh": [(560, 85, 1.00), (1700, 120, 0.40), (2600, 160, 0.25), (3500, 250, 0.10), (4500, 300, 0.05)],
+}
+
+
+def _vowel_env(f: float, vowel: str) -> float:
+    e = 0.0
+    for fc, bw, amp in VOWELS[vowel]:
+        d = (f - fc) / (bw * 0.5)
+        e += amp / (1.0 + d * d)
+    return e + 0.012
+
+
+_TABLE_CACHE: dict = {}
+
+
+def vowel_table(f0: float, vowel: str, size: int = 2048, seed: int = 0) -> list[float]:
+    key = (round(f0, 2), vowel, seed)
+    if key in _TABLE_CACHE:
+        return _TABLE_CACHE[key]
+    rng = random.Random(seed * 7919 + int(f0 * 10))
+    kmax = int(min(6800.0, SAMPLE_RATE * 0.42) / f0)
+    harm = []
+    for k in range(1, kmax + 1):
+        amp = _vowel_env(k * f0, vowel) / (k ** 0.75)
+        harm.append((k, amp, rng.uniform(0.0, TWO_PI)))
+    tab = [0.0] * (size + 1)
+    for i in range(size):
+        p = TWO_PI * i / size
+        tab[i] = sum(a * math.sin(k * p + ph) for k, a, ph in harm)
+    pk = max(abs(v) for v in tab) or 1.0
+    tab = [v / pk for v in tab]
+    tab[size] = tab[0]
+    _TABLE_CACHE[key] = tab
+    return tab
+
+
+def build_choir(
     n: int,
-    root_sub_hz: float,
-    surge_peak_s: float,
-    surge_dur_s: float,
-    brightness: float,
-    intensity: float,
-    seed: int,
-) -> tuple[list[float], list[float], list[float], list[float]]:
-    """Returns (full_l, full_r, trail_send_l, trail_send_r).
-
-    One unified physical gesture:
-      1) t=0: Deep low thunder punch + tuned sub-bass weight (clean, dry, <150 Hz)
-      2) rises smoothly into surging mid-high plasma energy (crossfade, zero Q sweep!)
-      3) breaks open into blazing bright lightning crackle + wild jagged release!
-    """
-    rng = random.Random(seed)
-    rng_r = random.Random(seed + 131)
-
-    # A) Low Thunder Impact (clean mono-centered sternum weight locked to root!)
-    th_l = _brown(n, rng)
-    th_r = _brown(n, rng_r)
-    th_l = highpass(lowpass(th_l, 150.0, q=0.707), 30.0)
-    th_r = highpass(lowpass(th_r, 155.0, q=0.707), 30.0)
-    low_l = [0.0] * n
-    low_r = [0.0] * n
-    sub_phase = 0.0
-    two_pi = 2.0 * math.pi
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        # Subtle pitched thunder chest fundamental sliding gently onto exact root
-        f_sub = root_sub_hz * (1.0 + 0.85 * math.exp(-t / 0.045))
-        sub_phase += two_pi * f_sub / SAMPLE_RATE
-        sub_env = (1.0 - math.exp(-t / 0.005)) * math.exp(-t / (0.19 + 0.16 * intensity))
-        sub_val = math.sin(sub_phase) * sub_env * 0.58
-        # Broadband rolling storm impact right behind the hit
-        rumble_env = (1.0 - math.exp(-t / 0.007)) * (
-            0.95 * math.exp(-t / (0.15 + 0.11 * intensity))
-            + 0.38 * math.exp(-max(0.0, t - 0.11) / (0.28 + 0.18 * intensity)) * (1.0 if t >= 0.11 else 0.0)
-        )
-        low_l[i] = math.tanh((th_l[i] * 2.2 * rumble_env + sub_val) * 1.15)
-        low_r[i] = math.tanh((th_r[i] * 2.2 * rumble_env + sub_val) * 1.15)
-
-    # B) Power-Surge Plasma Core (crossfading low-mid roar -> bright high-voltage rip)
-    mid_raw_l = [0.0] * n
-    mid_raw_r = [0.0] * n
-    hi_raw_l = [0.0] * n
-    hi_raw_r = [0.0] * n
-
-    ph_l = 0.0
-    ph_r = 0.17
-    jit = 0.0
-    jit_hold = 0
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        if jit_hold <= 0:
-            jit = rng.uniform(-1.0, 1.0)
-            jit_hold = rng.randint(18, 85)
-        jit_hold -= 1
-
-        # Electrified current carrier tied musically to root octave*2 (smooth power hum!)
-        f_arc = root_sub_hz * 2.0 * (1.0 + 0.09 * jit)
-        ph_l += f_arc / SAMPLE_RATE
-        ph_r += (f_arc * 1.014) / SAMPLE_RATE
-        if ph_l >= 1.0:
-            ph_l -= 1.0
-        if ph_r >= 1.0:
-            ph_r -= 1.0
-
-        # Surge texture: warm raw current + airy electrical noise
-        cur_l = math.sin(two_pi * ph_l) * 0.45 + (2.0 * ph_l - 1.0) * 0.35 + rng.uniform(-1.0, 1.0) * 0.55
-        cur_r = math.sin(two_pi * ph_r) * 0.45 + (2.0 * ph_r - 1.0) * 0.35 + rng_r.uniform(-1.0, 1.0) * 0.55
-
-        # Envelope: swells rapidly OUT of the low thunder to crest, then bursts wildly outward!
-        rise = smoothstep(0.0, surge_peak_s, t)
-        if t <= surge_peak_s:
-            body_env = rise
-            wild = 1.0
-        else:
-            dt = t - surge_peak_s
-            body_env = math.exp(-dt / max(surge_dur_s, 0.08))
-            # Wild surging instability on the release (NOT a flat smooth fade!)
-            wild = 0.72 + 0.48 * math.sin(two_pi * (11.0 + 4.5 * jit) * dt) * math.exp(-dt / 0.35)
-
-        mid_env = (1.0 - math.exp(-t / 0.008)) * (1.0 - 0.55 * smoothstep(surge_peak_s * 0.7, surge_peak_s + 0.16, t)) * body_env
-        hi_env = (smoothstep(surge_peak_s * 0.28, surge_peak_s, t)) * body_env * wild
-
-        mid_raw_l[i] = cur_l * mid_env
-        mid_raw_r[i] = cur_r * mid_env
-        hi_raw_l[i] = (cur_l + rng.uniform(-1.0, 1.0) * 0.85) * hi_env
-        hi_raw_r[i] = (cur_r + rng_r.uniform(-1.0, 1.0) * 0.85) * hi_env
-
-    mid_l = highpass(lowpass(mid_raw_l, 900.0 * brightness, q=0.707), 150.0)
-    mid_r = highpass(lowpass(mid_raw_r, 930.0 * brightness, q=0.707), 150.0)
-    hi_l = lowpass(highpass(hi_raw_l, 1550.0 * brightness, q=0.707), min(12200.0, 10200.0 * brightness))
-    hi_r = lowpass(highpass(hi_raw_r, 1600.0 * brightness, q=0.707), min(12200.0, 10500.0 * brightness))
-
-    # C) Bright Lightning Crackle Burst right AT the surge crest -> wild stereo release!
-    crk_raw_l = [0.0] * n
-    crk_raw_r = [0.0] * n
-    start_crk = max(0, int((surge_peak_s * 0.72) * SAMPLE_RATE))
-    end_crk = min(n, int((surge_peak_s + surge_dur_s * 2.3) * SAMPLE_RATE))
-    pos = start_crk
-    while pos < end_crk:
-        t_pos = pos / SAMPLE_RATE
-        rel_u = clamp01((t_pos - surge_peak_s) / max(surge_dur_s * 1.9, 0.12))
-        pan = rng.random()
-        # Tight violent cluster at the crest, fanning wilder and wider on release
-        burst_n = rng.randint(2, 5)
-        b_amp = (1.15 - 0.62 * rel_u) * rng.uniform(0.55, 1.25)
-        for _ in range(burst_n):
-            if pos >= end_crk:
-                break
-            slen = rng.randint(10, 68)
-            pol = 1.0 if rng.random() < 0.5 else -1.0
-            for j in range(min(slen, end_crk - pos)):
-                if rng.random() < 0.34:
-                    pol = -pol
-                env = math.exp(-j / max(slen * 0.28, 2.0))
-                val = (pol * 0.72 + rng.uniform(-1.0, 1.0) * 0.62) * env * b_amp
-                crk_raw_l[pos + j] += val * (1.0 - pan * 0.90)
-                crk_raw_r[pos + j] += val * (0.10 + pan * 0.90)
-            pos += rng.randint(18, 170)
-        rate = (48.0 if t_pos <= surge_peak_s + 0.12 else 22.0) * (0.75 + 0.5 * intensity)
-        pos += max(180, int(rng.expovariate(rate) * SAMPLE_RATE))
-
-    crk_l = highpass(crk_raw_l, 2100.0 * brightness, q=0.707)
-    crk_r = highpass(crk_raw_r, 2150.0 * brightness, q=0.707)
-    crk_l = [math.tanh(v * 2.4) for v in crk_l]
-    crk_r = [math.tanh(v * 2.4) for v in crk_r]
-
-    # Combine unified spine with clean peak headroom (thunder -> warm surge -> bright crackle!)
-    low_l, low_r = norm_stereo(low_l, low_r, 0.18 + 0.04 * intensity, max_peak=0.88)
-    mid_l, mid_r = norm_stereo(mid_l, mid_r, 0.09 + 0.02 * intensity, max_peak=0.68)
-    hi_l, hi_r = norm_stereo(hi_l, hi_r, 0.08 + 0.025 * intensity, max_peak=0.62)
-    crk_l, crk_r = norm_stereo(crk_l, crk_r, 0.07 + 0.025 * intensity, max_peak=0.86)
-
-    full_l = [low_l[i] + mid_l[i] + hi_l[i] + crk_l[i] for i in range(n)]
-    full_r = [low_r[i] + mid_r[i] + hi_r[i] + crk_r[i] for i in range(n)]
-    # Echo/reverb send gets ONLY the surging plasma & lightning crackle (thunder stays tight & clean!)
-    send_l = [mid_l[i] * 0.45 + hi_l[i] * 0.90 + crk_l[i] * 1.15 for i in range(n)]
-    send_r = [mid_r[i] * 0.45 + hi_r[i] * 0.90 + crk_r[i] * 1.15 for i in range(n)]
-    return full_l, full_r, send_l, send_r
-
-
-# ---------------------------------------------------------------------------
-# Layer 2: Lower-Octave Modern-Trance Vocal/Vowel Choir (velvet, zero clang!)
-# ---------------------------------------------------------------------------
-
-def build_trance_vocal_choir(
-    n: int,
-    freqs: list[float],
-    surge_peak_s: float,
-    decay_s: float,
-    target_rms: float,
-    bright_open: float,
+    notes: list[tuple[float, float]],
+    vowel_a: str,
+    vowel_b: str,
+    attack_s: float,
+    hold_s: float,
+    release_s: float,
+    morph_s: float,
     seed: int,
 ) -> tuple[list[float], list[float]]:
-    """Warm, wide, lower-octave modern-trance vocal pad (smooth OO -> OH/AH blend).
-
-    Low-Q parallel formants avoid any synth-piano attack or whistling filter swoosh.
-    """
+    """notes: [(freq, gain)]. Returns dry stereo choir."""
     rng = random.Random(seed)
-    two_pi = 2.0 * math.pi
-
-    voices = []
-    for f in freqs:
-        # 7 silky stereo-spread voices per pitch (lush modern trance choir width!)
-        cents = [-17.0, -10.0, -4.0, 0.0, 4.5, 10.5, 17.5]
-        for vi, c in enumerate(cents):
-            pan = 0.5 + (0.46 if vi % 2 == 0 else -0.46) * (abs(c) / 17.5) ** 0.7
-            vib_rate = rng.uniform(3.9, 5.2)
-            vib_ph = rng.uniform(0.0, two_pi)
-            voices.append([f * (2.0 ** (c / 1200.0)), rng.random(), 1.0 - pan, pan, vib_rate, vib_ph])
-
-    raw_l = [0.0] * n
-    raw_r = [0.0] * n
-    inv_norm = 1.0 / math.sqrt(len(voices))
-
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        sl = 0.0
-        sr = 0.0
-        for v in voices:
-            base_f, ph, gl, gr, vr, vp = v
-            # Subtle organic choir vibrato shimmer
-            inst_f = base_f * (1.0 + 0.0038 * math.sin(two_pi * vr * t + vp))
-            ph += inst_f / SAMPLE_RATE
-            if ph >= 1.0:
-                ph -= 1.0
-            v[1] = ph
-            # Soft warm glottal wave (saw softened by fundamental sine = human vocal warmth!)
-            glottal = 0.60 * (2.0 * ph - 1.0) + 0.40 * math.sin(two_pi * ph)
-            sl += glottal * gl
-            sr += glottal * gr
-        # Silky choir breath air
-        breath_l = rng.uniform(-1.0, 1.0) * 0.06
-        breath_r = rng.uniform(-1.0, 1.0) * 0.06
-        raw_l[i] = sl * inv_norm + breath_l
-        raw_r[i] = sr * inv_norm + breath_r
-
-    # Two static gentle vowel banks (low Q = velvety, zero whistle/swoosh!):
-    # Dark "OO" chest foundation + warm "OH/AH" modern-trance shimmer
-    oo_l = [0.0] * n
-    oo_r = [0.0] * n
-    for hz, q, g in [(300.0, 2.0, 1.0), (640.0, 2.2, 0.55), (2150.0, 2.6, 0.14)]:
-        bl = bandpass(raw_l, hz, q=q)
-        br = bandpass(raw_r, hz, q=q)
-        for i in range(n):
-            oo_l[i] += bl[i] * g
-            oo_r[i] += br[i] * g
-
-    ah_l = [0.0] * n
-    ah_r = [0.0] * n
-    for hz, q, g in [(490.0, 2.1, 0.90), (1020.0, 2.3, 0.68), (2420.0, 2.7, 0.28)]:
-        bl = bandpass(raw_l, hz, q=q)
-        br = bandpass(raw_r, hz, q=q)
-        for i in range(n):
-            ah_l[i] += bl[i] * g
-            ah_r[i] += br[i] * g
-
-    # Crossfade gently OO -> OH/AH right as the power surge crests, then relax back to OO!
+    size = 2048
     out_l = [0.0] * n
     out_r = [0.0] * n
+    voices_per_note = 5
+
+    for ni, (f0, note_gain) in enumerate(notes):
+        ta = vowel_table(f0, vowel_a, size, seed=ni)
+        tb = vowel_table(f0, vowel_b, size, seed=ni + 50)
+        for v in range(voices_per_note):
+            det = 2.0 ** (rng.uniform(-13.0, 13.0) / 1200.0)
+            vib_rate = rng.uniform(4.6, 5.9)
+            vib_depth = rng.uniform(0.0028, 0.0050)
+            vib_ph = rng.uniform(0.0, TWO_PI)
+            drift_rate = rng.uniform(0.25, 0.7)
+            drift_ph = rng.uniform(0.0, TWO_PI)
+            onset = int(rng.uniform(0.0, 0.028) * SAMPLE_RATE)
+            pan = 0.5 + (v - (voices_per_note - 1) / 2) / (voices_per_note - 1) * 0.86 * (1 if (ni + v) % 2 else -1)
+            pan = clamp01(pan)
+            gl = math.cos(pan * math.pi / 2)
+            gr = math.sin(pan * math.pi / 2)
+            ph = rng.random()
+            g = note_gain / voices_per_note ** 0.5
+            for i in range(onset, n):
+                t = (i - onset) / SAMPLE_RATE
+                if t < attack_s:
+                    env = smoothstep(0.0, attack_s, t)
+                elif t < attack_s + hold_s:
+                    env = 1.0
+                else:
+                    env = math.exp(-(t - attack_s - hold_s) / release_s)
+                if env < 1e-4 and t > attack_s:
+                    break
+                fm = 1.0 + vib_depth * min(1.0, t / 0.18) * math.sin(TWO_PI * vib_rate * t + vib_ph) \
+                    + 0.0018 * math.sin(TWO_PI * drift_rate * t + drift_ph)
+                ph += f0 * det * fm / SAMPLE_RATE
+                ph -= int(ph)
+                x = ph * size
+                j = int(x)
+                fr = x - j
+                a = ta[j] + (ta[j + 1] - ta[j]) * fr
+                b = tb[j] + (tb[j + 1] - tb[j]) * fr
+                m = smoothstep(0.0, morph_s, t)
+                s = (a * (1.0 - m) + b * m) * env * g
+                out_l[i] += s * gl
+                out_r[i] += s * gr
+
+    # Breath: noise through the target vowel's F1/F2 for a human air layer
+    nl = [rng.uniform(-1, 1) for _ in range(n)]
+    nr = [rng.uniform(-1, 1) for _ in range(n)]
+    f1, f2 = VOWELS[vowel_b][0][0], VOWELS[vowel_b][1][0]
+    bl = [p + q * 0.6 for p, q in zip(bandpass(nl, f1, 4.0), bandpass(nl, f2, 5.0))]
+    br = [p + q * 0.6 for p, q in zip(bandpass(nr, f1, 4.0), bandpass(nr, f2, 5.0))]
     for i in range(n):
         t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-        open_m = bright_open * smoothstep(0.0, surge_peak_s * 1.15, t) * (1.0 - 0.55 * smoothstep(surge_peak_s + 0.08, min(1.0, surge_peak_s + decay_s * 1.1), t))
-        vl = oo_l[i] * (1.0 - open_m * 0.65) + ah_l[i] * open_m
-        vr = oo_r[i] * (1.0 - open_m * 0.65) + ah_r[i] * open_m
-        # Smooth velvet bloom (NEVER a piano/bell slap!)
-        atk = smoothstep(0.0, max(0.045, surge_peak_s * 0.95), t)
-        rel = math.exp(-max(0.0, t - surge_peak_s) / max(decay_s, 0.14))
-        tail = smoothstep(1.0, 0.80, u)
-        g = atk * rel * tail
-        out_l[i] = vl * g
-        out_r[i] = vr * g
+        env = smoothstep(0.0, attack_s, t) * (1.0 if t < attack_s + hold_s else math.exp(-(t - attack_s - hold_s) / release_s))
+        out_l[i] += bl[i] * env * 0.05
+        out_r[i] += br[i] * env * 0.05
 
-    # Gentle low-shelf cleanup so thunder owns < 110 Hz cleanly while choir owns 130-2800 Hz
-    out_l = lowpass(highpass(out_l, 105.0, q=0.707), 5200.0, q=0.707)
-    out_r = lowpass(highpass(out_r, 105.0, q=0.707), 5200.0, q=0.707)
-    return norm_stereo(out_l, out_r, target_rms)
-
-
-# ---------------------------------------------------------------------------
-# Layer 3: Falling Electric Particles / After-Effect Shimmer Trail
-# ---------------------------------------------------------------------------
-
-def build_falling_particles(
-    n: int,
-    start_s: float,
-    dur_s: float,
-    density: float,
-    brightness: float,
-    target_rms: float,
-    seed: int,
-) -> tuple[list[float], list[float]]:
-    """Delicate shimmering electric dust / falling embers across the release tail."""
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    end_i = min(n, int((start_s + dur_s) * SAMPLE_RATE))
-    if end_i <= start_i:
-        return [0.0] * n, [0.0] * n
-
-    raw_l = [0.0] * n
-    raw_r = [0.0] * n
-    two_pi = 2.0 * math.pi
-    pos = start_i
-    while pos < end_i:
-        u = (pos - start_i) / max(end_i - start_i, 1)
-        # Particles scatter wider and cool downward in frequency as they fall!
-        pan = rng.random()
-        # High crystalline spark frequency descending slowly over the after-effect tail
-        f_hi = (rng.uniform(4200.0, 10800.0) * (1.0 - 0.42 * u)) * min(brightness, 1.15)
-        f_hi = max(1800.0, min(14500.0, f_hi))
-        plen = rng.randint(int(0.008 * SAMPLE_RATE), int(0.032 * SAMPLE_RATE))
-        mag = rng.uniform(0.35, 1.0) * math.exp(-u * 1.9)
-        ph = 0.0
-        for j in range(min(plen, end_i - pos)):
-            jt = j / plen
-            # Subtle downward micro-gliss per particle (falling ionized ember!)
-            ph += two_pi * (f_hi * (1.0 - 0.14 * jt)) / SAMPLE_RATE
-            grain_env = math.sin(math.pi * jt) ** 1.4
-            spark = (math.sin(ph) * 0.65 + rng.uniform(-1.0, 1.0) * 0.35) * grain_env * mag
-            raw_l[pos + j] += spark * (1.0 - pan * 0.92)
-            raw_r[pos + j] += spark * (0.08 + pan * 0.92)
-        # Denser burst right after release, gradually spacing out as embers settle
-        cur_rate = max(6.0, density * (1.0 - 0.68 * u))
-        pos += max(80, int(rng.expovariate(cur_rate) * SAMPLE_RATE))
-
-    out_l = highpass(raw_l, 2600.0, q=0.707)
-    out_r = highpass(raw_r, 2650.0, q=0.707)
-    return norm_stereo(out_l, out_r, target_rms)
-
-
-# ---------------------------------------------------------------------------
-# Trail FX: Dark Ping-Pong Stereo Echo + Stone-Vault FDN Reverb
-# ---------------------------------------------------------------------------
-
-def ping_pong_echo(
-    left: list[float],
-    right: list[float],
-    delay_ms: float = 145.0,
-    feedback: float = 0.44,
-    mix: float = 0.36,
-) -> tuple[list[float], list[float]]:
-    n = len(left)
-    d = max(64, int(SAMPLE_RATE * delay_ms / 1000.0))
-    buf_l = [0.0] * d
-    buf_r = [0.0] * d
-    idx = 0
-    lp_l = lp_r = 0.0
-    out_l = [0.0] * n
-    out_r = [0.0] * n
-    for i in range(n):
-        el = buf_l[idx]
-        er = buf_r[idx]
-        # Darken each echo bounce naturally so trail melts into misty atmosphere
-        lp_l = lp_l * 0.42 + el * 0.58
-        lp_r = lp_r * 0.42 + er * 0.58
-        buf_l[idx] = left[i] + lp_r * feedback
-        buf_r[idx] = right[i] + lp_l * feedback
-        idx += 1
-        if idx >= d:
-            idx = 0
-        out_l[i] = lp_l * mix
-        out_r[i] = lp_r * mix
+    out_l = lowpass(highpass(out_l, 90.0), 7500.0)
+    out_r = lowpass(highpass(out_r, 90.0), 7500.0)
     return out_l, out_r
 
 
-def vault_reverb(
-    left: list[float],
-    right: list[float],
-    wet: float = 0.34,
-    rt60_s: float = 1.25,
-    damp: float = 0.34,
-) -> tuple[list[float], list[float]]:
-    n = len(left)
-    sl = highpass(left, 165.0)
-    sr = highpass(right, 165.0)
-    delays_ms = [29.3, 37.7, 46.1, 55.9, 64.3, 73.1]
-    k = len(delays_ms)
-    lens = [int(SAMPLE_RATE * ms / 1000.0) for ms in delays_ms]
-    gains = [10.0 ** (-3.0 * (d / SAMPLE_RATE) / max(rt60_s, 0.25)) for d in lens]
+# ---------------------------------------------------------------------------
+# 2. Low thunder
+# ---------------------------------------------------------------------------
+
+def build_thunder(n: int, root_hz: float, length_s: float, seed: int) -> tuple[list[float], list[float]]:
+    rng = random.Random(seed)
+    acc_l = acc_r = 0.0
+    bl = [0.0] * n
+    br = [0.0] * n
+    for i in range(n):
+        acc_l = acc_l * 0.993 + rng.uniform(-1, 1) * 0.15
+        acc_r = acc_r * 0.993 + rng.uniform(-1, 1) * 0.15
+        bl[i], br[i] = acc_l, acc_r
+    bl = highpass(lowpass(bl, 160.0), 32.0)
+    br = highpass(lowpass(br, 165.0), 32.0)
+    ph = 0.0
+    out_l = [0.0] * n
+    out_r = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f = root_hz * (1.0 + 1.2 * math.exp(-t / 0.035))
+        ph += TWO_PI * f / SAMPLE_RATE
+        atk = 1.0 - math.exp(-t / 0.004)
+        sub = math.sin(ph) * atk * math.exp(-t / (length_s * 0.40)) * 0.9
+        roll = atk * (math.exp(-t / (length_s * 0.30)) + 0.35 * math.exp(-max(0.0, t - 0.09) / (length_s * 0.55)) * (t > 0.09))
+        out_l[i] = math.tanh(sub + bl[i] * 3.0 * roll)
+        out_r[i] = math.tanh(sub + br[i] * 3.0 * roll)
+    return out_l, out_r
+
+
+# ---------------------------------------------------------------------------
+# 3. Lightning strike (one controlled crack)
+# ---------------------------------------------------------------------------
+
+def build_strike(n: int, start_s: float, intensity: float, seed: int) -> tuple[list[float], list[float]]:
+    rng = random.Random(seed)
+    out_l = [0.0] * n
+    out_r = [0.0] * n
+    s0 = int(start_s * SAMPLE_RATE)
+    ln = min(n - s0, int(0.09 * SAMPLE_RATE))
+    raw_l = [0.0] * ln
+    raw_r = [0.0] * ln
+    # a few forked sub-strikes, each a tiny decaying noise burst
+    t_off = 0
+    for k in range(2 + int(intensity * 2)):
+        amp = (1.0 if k == 0 else rng.uniform(0.35, 0.7))
+        pan = rng.uniform(0.2, 0.8)
+        dec = rng.uniform(0.004, 0.012)
+        for j in range(t_off, ln):
+            tt = (j - t_off) / SAMPLE_RATE
+            e = amp * math.exp(-tt / dec)
+            if e < 1e-3:
+                break
+            v = rng.uniform(-1, 1) * e
+            raw_l[j] += v * (1.0 - pan)
+            raw_r[j] += v * pan
+        t_off += int(rng.uniform(0.008, 0.022) * SAMPLE_RATE)
+        if t_off >= ln:
+            break
+    fl = lowpass(highpass(raw_l, 1400.0), 9000.0)
+    fr = lowpass(highpass(raw_r, 1400.0), 9000.0)
+    for j in range(ln):
+        out_l[s0 + j] = fl[j]
+        out_r[s0 + j] = fr[j]
+    return out_l, out_r
+
+
+# ---------------------------------------------------------------------------
+# 4. Afterglow: falling glass sparks + sparse electric crackle
+# ---------------------------------------------------------------------------
+
+def build_afterglow(n: int, start_s: float, dur_s: float, spark_freqs: list[float], density: float, seed: int):
+    rng = random.Random(seed)
+    sp_l = [0.0] * n
+    sp_r = [0.0] * n
+    s0 = int(start_s * SAMPLE_RATE)
+    s1 = min(n, int((start_s + dur_s) * SAMPLE_RATE))
+    pos = s0
+    while pos < s1:
+        u = (pos - s0) / max(1, s1 - s0)
+        f = rng.choice(spark_freqs) * (2.0 if rng.random() < 0.3 else 1.0)
+        dec = rng.uniform(0.05, 0.16)
+        amp = rng.uniform(0.4, 1.0) * (1.0 - 0.75 * u)
+        pan = rng.random()
+        gl, gr = math.cos(pan * math.pi / 2), math.sin(pan * math.pi / 2)
+        ln = min(s1 - pos, int(dec * 5 * SAMPLE_RATE))
+        ph = 0.0
+        for j in range(ln):
+            tt = j / SAMPLE_RATE
+            ph += TWO_PI * f * (1.0 - 0.025 * tt / dec) / SAMPLE_RATE  # slight fall in pitch
+            e = amp * (1.0 - math.exp(-tt / 0.0015)) * math.exp(-tt / dec)
+            v = (math.sin(ph) + 0.25 * math.sin(2.0 * ph + 0.7)) * e
+            sp_l[pos + j] += v * gl
+            sp_r[pos + j] += v * gr
+        rate = density * (1.0 - 0.6 * u)
+        pos += max(200, int(rng.expovariate(max(rate, 2.0)) * SAMPLE_RATE))
+
+    ck_l = [0.0] * n
+    ck_r = [0.0] * n
+    pos = s0
+    while pos < s1:
+        u = (pos - s0) / max(1, s1 - s0)
+        ln = rng.randint(30, 160)
+        amp = rng.uniform(0.3, 1.0) * (1.0 - 0.8 * u)
+        pan = rng.random()
+        for j in range(min(ln, s1 - pos)):
+            v = rng.uniform(-1, 1) * amp * math.exp(-j / (ln * 0.3))
+            ck_l[pos + j] += v * (1 - pan)
+            ck_r[pos + j] += v * pan
+        pos += max(400, int(rng.expovariate(density * 0.45) * SAMPLE_RATE))
+    ck_l = highpass(ck_l, 3200.0)
+    ck_r = highpass(ck_r, 3200.0)
+    return sp_l, sp_r, ck_l, ck_r
+
+
+# ---------------------------------------------------------------------------
+# 5. Space: ping-pong echo + cathedral FDN
+# ---------------------------------------------------------------------------
+
+def ping_pong(l, r, delay_ms, feedback, damp=0.45):
+    n = len(l)
+    d = int(SAMPLE_RATE * delay_ms / 1000.0)
+    bl = [0.0] * d
+    br = [0.0] * d
+    idx = 0
+    pl = pr = 0.0
+    ol = [0.0] * n
+    orr = [0.0] * n
+    for i in range(n):
+        el, er = bl[idx], br[idx]
+        pl = pl * damp + el * (1 - damp)
+        pr = pr * damp + er * (1 - damp)
+        bl[idx] = l[i] + pr * feedback
+        br[idx] = r[i] + pl * feedback
+        idx = (idx + 1) % d
+        ol[i], orr[i] = pl, pr
+    return ol, orr
+
+
+def cathedral(l, r, rt60, damp=0.30, predelay_ms=22.0):
+    n = len(l)
+    sl = highpass(l, 180.0)
+    sr = highpass(r, 180.0)
+    pd = int(SAMPLE_RATE * predelay_ms / 1000.0)
+    delays = [37.1, 43.9, 51.7, 59.3, 67.9, 77.3, 86.9, 97.1]
+    k = len(delays)
+    lens = [int(SAMPLE_RATE * d / 1000.0) for d in delays]
+    gains = [10.0 ** (-3.0 * (d / SAMPLE_RATE) / rt60) for d in lens]
     bufs = [[0.0] * d for d in lens]
     idxs = [0] * k
     lps = [0.0] * k
-    out_l = [0.0] * n
-    out_r = [0.0] * n
-    inv_2k = 2.0 / k
-    inv_n = 1.0 / math.sqrt(k)
-
+    ol = [0.0] * n
+    orr = [0.0] * n
+    hk = 2.0 / k
+    inorm = 1.0 / math.sqrt(k)
     for i in range(n):
-        mid = (sl[i] + sr[i]) * 0.5
-        side = (sl[i] - sr[i]) * 0.5
+        si = i - pd
+        a = sl[si] if si >= 0 else 0.0
+        b = sr[si] if si >= 0 else 0.0
+        mid, side = (a + b) * 0.5, (a - b) * 0.5
         vals = [0.0] * k
-        vsum = 0.0
+        tot = 0.0
         for j in range(k):
-            lp = lps[j] * damp + bufs[j][idxs[j]] * (1.0 - damp)
+            lp = lps[j] * damp + bufs[j][idxs[j]] * (1 - damp)
             lps[j] = lp
-            v = lp * gains[j]
-            vals[j] = v
-            vsum += v
-        hs = vsum * inv_2k
-        rl = rr = 0.0
+            vals[j] = lp * gains[j]
+            tot += vals[j]
+        hs = tot * hk
+        yl = yr = 0.0
         for j in range(k):
-            inp = mid + (side if (j & 1) == 0 else -side)
-            bufs[j][idxs[j]] = (vals[j] - hs) + inp * inv_n
-            idx = idxs[j] + 1
-            if idx >= lens[j]:
-                idx = 0
-            idxs[j] = idx
-            if (j & 1) == 0:
-                rl += vals[j]
+            bufs[j][idxs[j]] = (vals[j] - hs) + (mid + (side if j & 1 == 0 else -side)) * inorm
+            idxs[j] = (idxs[j] + 1) % lens[j]
+            if j & 1 == 0:
+                yl += vals[j]
             else:
-                rr += vals[j]
-        out_l[i] = rl * wet * 0.56
-        out_r[i] = rr * wet * 0.56
-    return out_l, out_r
+                yr += vals[j]
+        ol[i], orr[i] = yl * 0.5, yr * 0.5
+    return ol, orr
 
 
-def master(left: list[float], right: list[float], target_rms: float = 0.20, peak: float = 0.92, thresh: float = 0.72) -> tuple[list[float], list[float]]:
-    l = dc_block(left)
-    r = dc_block(right)
-    n = min(len(l), len(r))
-    if n == 0:
-        return l, r
-    raw_pk = max(max(abs(v) for v in l), max(abs(v) for v in r))
-    if raw_pk < 1e-6:
-        return l, r
-    gate = raw_pk * 0.025
-    sq = 0.0
-    cnt = 0
+def master(l, r, target_rms, peak=0.93, thresh=0.70):
+    l, r = dc_block(l), dc_block(r)
+    n = len(l)
+    pk = max(max(abs(v) for v in l), max(abs(v) for v in r))
+    gate = pk * 0.03
+    sq = c = 0
     for i in range(n):
-        if abs(l[i]) >= gate or abs(r[i]) >= gate:
+        if abs(l[i]) > gate or abs(r[i]) > gate:
             sq += l[i] * l[i] + r[i] * r[i]
-            cnt += 2
-    active_rms = math.sqrt(sq / max(cnt, 1))
-    gain = min(target_rms / max(active_rms, 1e-5), 1.95 / raw_pk)
+            c += 2
+    g = min(target_rms / max(math.sqrt(sq / max(c, 1)), 1e-6), 2.0 / max(pk, 1e-6))
 
-    def lim(x: float) -> float:
-        y = x * gain
-        ay = abs(y)
-        if ay <= thresh:
+    def lim(x):
+        y = x * g
+        a = abs(y)
+        if a <= thresh:
             return y
-        sgn = 1.0 if y >= 0.0 else -1.0
-        head = peak - thresh
-        return sgn * (thresh + head * math.tanh((ay - thresh) / max(head, 1e-4)))
+        h = peak - thresh
+        return math.copysign(thresh + h * math.tanh((a - thresh) / h), y)
 
     ol = [lim(v) for v in l]
-    or_ = [lim(v) for v in r]
-    m = max(max(abs(v) for v in ol), max(abs(v) for v in or_))
-    if m > peak:
-        s = peak / m
-        ol = [v * s for v in ol]
-        or_ = [v * s for v in or_]
-    fade_n = min(n, int(0.028 * SAMPLE_RATE))
-    for i in range(fade_n):
-        f = i / max(fade_n, 1)
-        idx = n - 1 - i
-        ol[idx] *= f
-        or_[idx] *= f
-    return ol, or_
+    orr = [lim(v) for v in r]
+    fade = int(0.03 * SAMPLE_RATE)
+    for i in range(fade):
+        f = i / fade
+        ol[n - 1 - i] *= f
+        orr[n - 1 - i] *= f
+    return ol, orr
 
 
 # ---------------------------------------------------------------------------
-# Cue builders: Command (D1/D2) vs Righteousness (E1/E2) — zero bells!
+# Cue design
 # ---------------------------------------------------------------------------
 
+def note(name_hz: float, gain: float = 1.0) -> tuple[float, float]:
+    return (name_hz, gain)
+
+
+# Tier settings: (dur, choir notes key, attack, hold, release, morph, thunder len,
+#                 strike intensity, afterglow dur, spark density, echo ms, fb, rt60, layer levels)
 def make_stack_sound(tier: int, profile: str) -> tuple[list[float], list[float]]:
-    is_rgt = (profile == "righteousness")
-    seed_base = 8200 if is_rgt else 5200
+    rgt = profile == "righteousness"
+    seed = (9100 if rgt else 6100) + tier * 37
+    # Root D (Command, darker "oh") / E (Righteousness, brighter "ah"/"eh")
+    R = 41.20 if rgt else 36.71                    # E1 / D1
+    st = lambda semis: R * 2.0 ** (semis / 12.0)    # noqa: E731
 
-    if is_rgt:
-        # Celestial lightning storm — E1 thunder sub, E2-B2-E3 lower-octave trance choir
-        root_sub = 41.20
-        choir_pitches = [82.41, 123.47, 164.81]           # deep E2 power fifth
-        choir_full = [82.41, 123.47, 164.81, 196.00]      # dark Em add on Tier 3 / Unleash
-        bright = 1.18
-    else:
-        # Solar judgment wrath — D1 thunder sub, D2-A2-D3 lower-octave trance choir
-        root_sub = 36.71
-        choir_pitches = [73.42, 110.00, 146.83]           # deep D2 power fifth
-        choir_full = [73.42, 110.00, 146.83, 174.61]      # dark Dm add on Tier 3 / Unleash
-        bright = 0.96
+    root3, fifth3, root4, min3_4, maj3_4, fifth4, root5 = st(24), st(31), st(36), st(39), st(40), st(43), st(48)
+    vowel_a, vowel_b = ("oh", "eh") if rgt else ("oo", "ah")
 
     if tier == 1:
-        dur = 0.95
-        n = int(dur * SAMPLE_RATE)
-        surge_peak = 0.072
-        l, r, send_l, send_r = build_thunder_to_lightning_surge(
-            n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.14,
-            brightness=bright, intensity=0.55, seed=seed_base + 1,
-        )
-        cl, cr = build_trance_vocal_choir(
-            n, choir_pitches[:2], surge_peak_s=surge_peak, decay_s=0.30,
-            target_rms=0.070, bright_open=0.45, seed=seed_base + 2,
-        )
-        pl, pr = build_falling_particles(
-            n, start_s=surge_peak + 0.05, dur_s=0.60, density=46.0,
-            brightness=bright, target_rms=0.046, seed=seed_base + 3,
-        )
-        add_stereo(l, r, cl, cr)
-        add_stereo(l, r, pl, pr)
-        add_stereo(send_l, send_r, cl, cr, gain=0.80)
-        add_stereo(send_l, send_r, pl, pr, gain=0.90)
-        el, er = ping_pong_echo(send_l, send_r, delay_ms=125.0, feedback=0.38, mix=0.30)
-        vl, vr = vault_reverb(send_l, send_r, wet=0.28, rt60_s=0.84, damp=0.36)
-        add_stereo(l, r, el, er)
-        add_stereo(l, r, vl, vr)
-        return master(l, r, target_rms=0.19, peak=0.89, thresh=0.70)
+        dur = 1.05
+        notes = [note(root3, 1.0), note(fifth3, 0.8), note(root4, 0.7)]
+        atk, hold, rel, morph = 0.020, 0.06, 0.22, 0.12
+        th_len, strike_i = 0.45, 0.4
+        ag_dur, ag_dens = 0.75, 16.0
+        echo_ms, fb, rt60 = 150.0, 0.35, 1.5
+        lv = dict(choir=0.150, thunder=0.075, strike=0.030, spark=0.020, crackle=0.008, echo=0.55, verb=0.45)
+        tgt = 0.17
+    elif tier == 2:
+        dur = 1.45
+        notes = [note(root3, 1.0), note(fifth3, 0.85), note(root4, 0.8), note(min3_4, 0.55)]
+        atk, hold, rel, morph = 0.025, 0.10, 0.34, 0.18
+        th_len, strike_i = 0.6, 0.7
+        ag_dur, ag_dens = 1.05, 22.0
+        echo_ms, fb, rt60 = 165.0, 0.40, 1.8
+        lv = dict(choir=0.160, thunder=0.085, strike=0.034, spark=0.022, crackle=0.009, echo=0.58, verb=0.50)
+        tgt = 0.19
+    elif tier == 3:
+        dur = 2.0
+        notes = [note(R * 4, 0.55), note(root3, 1.0), note(fifth3, 0.9), note(root4, 0.85), note(min3_4, 0.65), note(fifth4, 0.5)]
+        atk, hold, rel, morph = 0.035, 0.16, 0.50, 0.25
+        th_len, strike_i = 0.8, 1.0
+        ag_dur, ag_dens = 1.5, 28.0
+        echo_ms, fb, rt60 = 180.0, 0.45, 2.1
+        lv = dict(choir=0.170, thunder=0.095, strike=0.038, spark=0.024, crackle=0.010, echo=0.62, verb=0.55)
+        tgt = 0.20
+    else:
+        # Unleash: wrath resolves to a MAJOR (Picardy) chord — holy judgement
+        dur = 2.35
+        notes = [note(R * 4, 0.65), note(root3, 1.0), note(fifth3, 0.9), note(root4, 0.85), note(maj3_4, 0.7), note(fifth4, 0.55), note(root5, 0.35)]
+        atk, hold, rel, morph = 0.018, 0.20, 0.62, 0.20
+        th_len, strike_i = 1.0, 1.3
+        ag_dur, ag_dens = 1.8, 34.0
+        echo_ms, fb, rt60 = 190.0, 0.50, 2.4
+        lv = dict(choir=0.175, thunder=0.105, strike=0.042, spark=0.026, crackle=0.011, echo=0.66, verb=0.60)
+        tgt = 0.21
 
-    if tier == 2:
-        dur = 1.32
-        n = int(dur * SAMPLE_RATE)
-        surge_peak = 0.095
-        l, r, send_l, send_r = build_thunder_to_lightning_surge(
-            n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.22,
-            brightness=bright, intensity=0.80, seed=seed_base + 11,
-        )
-        cl, cr = build_trance_vocal_choir(
-            n, choir_pitches, surge_peak_s=surge_peak, decay_s=0.44,
-            target_rms=0.092, bright_open=0.66, seed=seed_base + 12,
-        )
-        pl, pr = build_falling_particles(
-            n, start_s=surge_peak + 0.06, dur_s=0.90, density=66.0,
-            brightness=bright, target_rms=0.056, seed=seed_base + 13,
-        )
-        add_stereo(l, r, cl, cr)
-        add_stereo(l, r, pl, pr)
-        add_stereo(send_l, send_r, cl, cr, gain=0.88)
-        add_stereo(send_l, send_r, pl, pr, gain=0.98)
-        el, er = ping_pong_echo(send_l, send_r, delay_ms=145.0, feedback=0.44, mix=0.36)
-        vl, vr = vault_reverb(send_l, send_r, wet=0.34, rt60_s=1.08, damp=0.34)
-        add_stereo(l, r, el, er)
-        add_stereo(l, r, vl, vr)
-        return master(l, r, target_rms=0.21, peak=0.91, thresh=0.72)
-
-    if tier == 3:
-        dur = 1.88
-        n = int(dur * SAMPLE_RATE)
-        surge_peak = 0.125
-        l, r, send_l, send_r = build_thunder_to_lightning_surge(
-            n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.32,
-            brightness=bright * 1.04, intensity=1.10, seed=seed_base + 21,
-        )
-        cl, cr = build_trance_vocal_choir(
-            n, choir_full, surge_peak_s=surge_peak, decay_s=0.64,
-            target_rms=0.115, bright_open=0.84, seed=seed_base + 22,
-        )
-        pl, pr = build_falling_particles(
-            n, start_s=surge_peak + 0.08, dur_s=1.34, density=88.0,
-            brightness=bright * 1.06, target_rms=0.068, seed=seed_base + 23,
-        )
-        add_stereo(l, r, cl, cr)
-        add_stereo(l, r, pl, pr)
-        add_stereo(send_l, send_r, cl, cr, gain=0.92)
-        add_stereo(send_l, send_r, pl, pr, gain=1.06)
-        el, er = ping_pong_echo(send_l, send_r, delay_ms=165.0, feedback=0.48, mix=0.41)
-        vl, vr = vault_reverb(send_l, send_r, wet=0.40, rt60_s=1.36, damp=0.31)
-        add_stereo(l, r, el, er)
-        add_stereo(l, r, vl, vr)
-        return master(l, r, target_rms=0.22, peak=0.93, thresh=0.73)
-
-    # UNLEASH (tier == 4): Low tectonic thunder -> colossal wild power surge -> soaring trance choir -> cascading echo & embers!
-    dur = 2.15
     n = int(dur * SAMPLE_RATE)
-    surge_peak = 0.145
-    l, r, send_l, send_r = build_thunder_to_lightning_surge(
-        n, root_sub, surge_peak_s=surge_peak, surge_dur_s=0.38,
-        brightness=bright * 1.08, intensity=1.28, seed=seed_base + 31,
-    )
-    cl, cr = build_trance_vocal_choir(
-        n, choir_full, surge_peak_s=surge_peak, decay_s=0.80,
-        target_rms=0.125, bright_open=0.92, seed=seed_base + 32,
-    )
-    pl, pr = build_falling_particles(
-        n, start_s=surge_peak + 0.08, dur_s=1.60, density=108.0,
-        brightness=bright * 1.08, target_rms=0.075, seed=seed_base + 33,
-    )
-    add_stereo(l, r, cl, cr)
-    add_stereo(l, r, pl, pr)
-    add_stereo(send_l, send_r, cl, cr, gain=0.95)
-    add_stereo(send_l, send_r, pl, pr, gain=1.10)
-    el, er = ping_pong_echo(send_l, send_r, delay_ms=178.0, feedback=0.52, mix=0.44)
-    vl, vr = vault_reverb(send_l, send_r, wet=0.44, rt60_s=1.55, damp=0.29)
-    add_stereo(l, r, el, er)
-    add_stereo(l, r, vl, vr)
-    return master(l, r, target_rms=0.23, peak=0.94, thresh=0.74)
 
+    cl, cr = build_choir(n, notes, vowel_a, vowel_b, atk, hold, rel, morph, seed + 1)
+    cl, cr = scale_to(cl, cr, lv["choir"])
+
+    tl, tr = build_thunder(n, R, th_len, seed + 2)
+    tl, tr = scale_to(tl, tr, lv["thunder"])
+
+    sl, sr = build_strike(n, 0.004, strike_i, seed + 3)
+    sl, sr = scale_to(sl, sr, lv["strike"], max_peak=0.45)
+
+    spark_freqs = [root4 * 4, fifth4 * 2, root5 * 2, (maj3_4 if tier == 4 else min3_4) * 4]
+    pl, pr, kl, kr = build_afterglow(n, 0.06, ag_dur, spark_freqs, ag_dens, seed + 4)
+    pl, pr = scale_to(pl, pr, lv["spark"], max_peak=0.30)
+    kl, kr = scale_to(kl, kr, lv["crackle"], max_peak=0.18)
+
+    # Echo bus: sparks, crackle, a touch of choir
+    el = [pl[i] + kl[i] + cl[i] * 0.18 for i in range(n)]
+    er = [pr[i] + kr[i] + cr[i] * 0.18 for i in range(n)]
+    el, er = ping_pong(el, er, echo_ms, fb)
+
+    # Cathedral bus: choir, strike, afterglow (thunder stays dry)
+    vl = [cl[i] + sl[i] * 0.6 + pl[i] + kl[i] * 0.5 + el[i] * 0.4 for i in range(n)]
+    vr = [cr[i] + sr[i] * 0.6 + pr[i] + kr[i] * 0.5 + er[i] * 0.4 for i in range(n)]
+    rl, rr = cathedral(vl, vr, rt60)
+
+    out_l = [cl[i] + tl[i] + sl[i] + pl[i] + kl[i] + el[i] * lv["echo"] + rl[i] * lv["verb"] for i in range(n)]
+    out_r = [cr[i] + tr[i] + sr[i] + pr[i] + kr[i] + er[i] * lv["echo"] + rr[i] * lv["verb"] for i in range(n)]
+    return master(out_l, out_r, tgt)
+
+
+# ---------------------------------------------------------------------------
+# IO
+# ---------------------------------------------------------------------------
 
 def write_ogg_stereo(path: str, left: list[float], right: list[float]) -> None:
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
         wav_path = tmp.name
     try:
         n = min(len(left), len(right))
-        interleaved = [0] * (n * 2)
+        frames = bytearray()
         for i in range(n):
-            interleaved[i * 2] = int(max(-32767, min(32767, round(left[i] * 32767))))
-            interleaved[i * 2 + 1] = int(max(-32767, min(32767, round(right[i] * 32767))))
+            frames += struct.pack(
+                "<hh",
+                int(max(-32767, min(32767, round(left[i] * 32767)))),
+                int(max(-32767, min(32767, round(right[i] * 32767)))),
+            )
         with wave.open(wav_path, "wb") as wf:
             wf.setnchannels(2)
             wf.setsampwidth(2)
             wf.setframerate(SAMPLE_RATE)
-            wf.writeframes(struct.pack("<" + "h" * len(interleaved), *interleaved))
+            wf.writeframes(bytes(frames))
         subprocess.run(
-            [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-i", wav_path,
-                "-ac", "2",
-                "-c:a", "vorbis", "-strict", "-2",
-                "-b:a", "192k",
-                path,
-            ],
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path, "-ac", "2",
+             "-c:a", "vorbis", "-strict", "-2", "-b:a", "192k", path],
             check=True,
         )
     finally:
@@ -713,19 +560,11 @@ def write_ogg_stereo(path: str, left: list[float], right: list[float]) -> None:
 
 def sound_stats(left: list[float], right: list[float]) -> str:
     n = len(left)
-    if n == 0:
-        return "empty"
     peak = max(max(abs(s) for s in left), max(abs(s) for s in right))
-    rms = math.sqrt((sum(s * s for s in left) + sum(s * s for s in right)) / (2 * n))
-    crest_db = 20.0 * math.log10(max(peak, 1e-6) / max(rms, 1e-6))
-    zcr = sum(1 for i in range(1, n) if (left[i] >= 0) != (left[i - 1] >= 0)) / (n / SAMPLE_RATE)
-    diff = math.sqrt(sum((left[i] - right[i]) ** 2 for i in range(n)) / n)
-    # Check low-thunder-to-bright-lightning spectral trajectory (early vs surge ZCR)
-    a = min(n, int(0.06 * SAMPLE_RATE))
-    b = min(n, int(0.24 * SAMPLE_RATE))
-    zcr_early = sum(1 for i in range(1, max(a, 2)) if (left[i] >= 0) != (left[i - 1] >= 0)) / max(a / SAMPLE_RATE, 1e-4)
-    zcr_mid = sum(1 for i in range(max(a, 1), max(b, a + 2)) if (left[i] >= 0) != (left[i - 1] >= 0)) / max((b - a) / SAMPLE_RATE, 1e-4)
-    return f"dur={n/SAMPLE_RATE:.2f}s pk={peak:.2f} rms={rms:.2f} crest={crest_db:.1f}dB zcr={zcr_early:.0f}->{zcr_mid:.0f}->{zcr:.0f}Hz w={diff:.2f}"
+    rms = rms_of(left, right)
+    crest = 20.0 * math.log10(max(peak, 1e-6) / max(rms, 1e-6))
+    width = math.sqrt(sum((left[i] - right[i]) ** 2 for i in range(n)) / n)
+    return f"dur={n / SAMPLE_RATE:.2f}s pk={peak:.2f} rms={rms:.2f} crest={crest:.1f}dB w={width:.2f}"
 
 
 def generate_all(sound_dir: str) -> None:
@@ -733,22 +572,12 @@ def generate_all(sound_dir: str) -> None:
     for entry in os.listdir(sound_dir):
         if entry.endswith(".ogg"):
             os.remove(os.path.join(sound_dir, entry))
-
-    sounds = [
-        ("stack_1_command", 1, "command"),
-        ("stack_2_command", 2, "command"),
-        ("stack_3_command", 3, "command"),
-        ("unleash_command", 4, "command"),
-        ("stack_1_righteousness", 1, "righteousness"),
-        ("stack_2_righteousness", 2, "righteousness"),
-        ("stack_3_righteousness", 3, "righteousness"),
-        ("unleash_righteousness", 4, "righteousness"),
-    ]
-    for name, tier, profile in sounds:
-        left, right = make_stack_sound(tier, profile)
-        out_ogg = os.path.join(sound_dir, f"{name}.ogg")
-        write_ogg_stereo(out_ogg, left, right)
-        print(f"wrote {name}.ogg ({sound_stats(left, right)})")
+    for profile in ("command", "righteousness"):
+        for tier, cue in ((1, "stack_1"), (2, "stack_2"), (3, "stack_3"), (4, "unleash")):
+            name = f"{cue}_{profile}"
+            left, right = make_stack_sound(tier, profile)
+            write_ogg_stereo(os.path.join(sound_dir, f"{name}.ogg"), left, right)
+            print(f"wrote {name}.ogg ({sound_stats(left, right)})")
 
 
 if __name__ == "__main__":
