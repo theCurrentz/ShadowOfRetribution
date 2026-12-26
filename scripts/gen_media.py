@@ -375,10 +375,10 @@ def gen_pip_diamond(size: int = 64, hollow: bool = False) -> list[tuple[float, f
     return pixels
 
 
-def apply_reverb(samples: list[float], wet: float = 0.28) -> list[float]:
-    """Warm stereo-inspired mono Schroeder reverb tail (comb + allpass)."""
-    delays_ms = [29.7, 37.1, 41.1, 43.7]
-    gains = [0.74, 0.71, 0.68, 0.66]
+def apply_reverb(samples: list[float], wet: float = 0.08) -> list[float]:
+    """Tight, dark micro-room ambience so stacked bass stays punchy and never swooshes."""
+    delays_ms = [17.3, 23.9, 29.3]
+    gains = [0.48, 0.44, 0.40]
     n = len(samples)
     comb_sum = [0.0] * n
     for ms, g in zip(delays_ms, gains):
@@ -388,340 +388,387 @@ def apply_reverb(samples: list[float], wet: float = 0.28) -> list[float]:
         lp = 0.0
         for i in range(n):
             y = buf[idx]
-            # Gentle lowpass damping inside feedback loop for cathedral warmth
-            lp = lp * 0.38 + y * 0.62
+            lp = lp * 0.55 + y * 0.45  # warm/dark damping
             buf[idx] = samples[i] + lp * g
             idx += 1
             if idx >= d:
                 idx = 0
-            comb_sum[i] += y * 0.25
-
-    # One allpass diffusion pass
-    ad = int(SAMPLE_RATE * 11.3 / 1000.0)
-    abuf = [0.0] * ad
-    aidx = 0
-    ag = 0.5
-    out = [0.0] * n
-    for i in range(n):
-        x = comb_sum[i]
-        delayed = abuf[aidx]
-        y = -ag * x + delayed
-        abuf[aidx] = x + ag * delayed
-        aidx += 1
-        if aidx >= ad:
-            aidx = 0
-        out[i] = samples[i] * (1.0 - wet * 0.35) + y * wet
-    return out
+            comb_sum[i] += y * 0.33
+    return [samples[i] * (1.0 - wet * 0.20) + comb_sum[i] * wet for i in range(n)]
 
 
-def soft_drive(x: float, drive: float = 2.4, asym: float = 0.14) -> float:
-    """Asymmetric tube/diode-style saturation for warm harmonic grit."""
+def soft_drive(x: float, drive: float = 1.9, asym: float = 0.04) -> float:
+    """Warm analog console/tube saturation for thick stacked tone."""
     y = x * drive + asym * (x * drive) * (x * drive)
     return math.tanh(y) / math.tanh(drive)
 
 
-def normalize_punch(samples: list[float], drive: float = 1.6, peak: float = 0.90) -> list[float]:
-    m = max((abs(s) for s in samples), default=1.0)
+def normalize_stereo(left: list[float], right: list[float], drive: float = 1.35, peak: float = 0.92) -> tuple[list[float], list[float]]:
+    m = max(max((abs(s) for s in left), default=1.0), max((abs(s) for s in right), default=1.0))
     if m < 1e-6:
-        return samples
-    gain = 1.0 / m
-    driven = [soft_drive(s * gain, drive=drive, asym=0.06) for s in samples]
-    m2 = max((abs(s) for s in driven), default=1.0)
+        return left, right
+    inv = 1.0 / m
+    dl = [soft_drive(s * inv, drive=drive, asym=0.02) for s in left]
+    dr = [soft_drive(s * inv, drive=drive, asym=0.02) for s in right]
+    m2 = max(max((abs(s) for s in dl), default=1.0), max((abs(s) for s in dr), default=1.0))
     scale = peak / m2
-    return [s * scale for s in driven]
+    return [s * scale for s in dl], [s * scale for s in dr]
 
 
-def biquad_bandpass_process(samples: list[float], f_start: float, f_end: float, q: float = 1.4, curve: float = 1.0) -> list[float]:
-    """Swept resonant state-variable bandpass filter for roaring energy sweeps."""
-    n = len(samples)
-    out = [0.0] * n
-    low = 0.0
-    band = 0.0
-    for i in range(n):
-        u = (i / max(n - 1, 1)) ** curve
-        fc = f_start + (f_end - f_start) * u
-        fc = max(40.0, min(fc, SAMPLE_RATE * 0.24))
-        f = 2.0 * math.sin(math.pi * fc / SAMPLE_RATE)
-        damp = 1.0 / max(q, 0.5)
-        x = samples[i]
-        low += f * band
-        high = x - low - damp * band
-        band += f * high
-        out[i] = band
+def biquad_lowpass_static(samples: list[float], cutoff_hz: float) -> list[float]:
+    """Butterworth Q=0.707 non-resonant lowpass (zero swooshy peak!)."""
+    w0 = 2.0 * math.pi * max(40.0, min(cutoff_hz, SAMPLE_RATE * 0.42)) / SAMPLE_RATE
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / math.sqrt(2.0)  # Q = 0.7071 flat response
+    b0 = (1.0 - cos_w0) * 0.5
+    b1 = 1.0 - cos_w0
+    b2 = (1.0 - cos_w0) * 0.5
+    a0 = 1.0 + alpha
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    b0 /= a0
+    b1 /= a0
+    b2 /= a0
+    a1 /= a0
+    a2 /= a0
+    x1 = x2 = y1 = y2 = 0.0
+    out = [0.0] * len(samples)
+    for i, x0 in enumerate(samples):
+        y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, x0
+        y2, y1 = y1, y0
+        out[i] = y0
     return out
 
 
-def biquad_lowpass_process(samples: list[float], f_start: float, f_end: float, q: float = 1.1) -> list[float]:
-    """Swept resonant lowpass filter for heavy plasma warmth."""
-    n = len(samples)
-    out = [0.0] * n
-    low = 0.0
-    band = 0.0
-    for i in range(n):
-        u = i / max(n - 1, 1)
-        fc = max(45.0, min(f_start + (f_end - f_start) * u, SAMPLE_RATE * 0.24))
-        f = 2.0 * math.sin(math.pi * fc / SAMPLE_RATE)
-        damp = 1.0 / max(q, 0.5)
-        low += f * band
-        high = samples[i] - low - damp * band
-        band += f * high
-        out[i] = low
+def biquad_highpass_static(samples: list[float], cutoff_hz: float) -> list[float]:
+    """Clean Q=0.707 highpass to keep upper click tight and non-muddy."""
+    w0 = 2.0 * math.pi * max(20.0, min(cutoff_hz, SAMPLE_RATE * 0.42)) / SAMPLE_RATE
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / math.sqrt(2.0)
+    b0 = (1.0 + cos_w0) * 0.5
+    b1 = -(1.0 + cos_w0)
+    b2 = (1.0 + cos_w0) * 0.5
+    a0 = 1.0 + alpha
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    b0 /= a0
+    b1 /= a0
+    b2 /= a0
+    a1 /= a0
+    a2 /= a0
+    x1 = x2 = y1 = y2 = 0.0
+    out = [0.0] * len(samples)
+    for i, x0 in enumerate(samples):
+        y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, x0
+        y2, y1 = y1, y0
+        out[i] = y0
     return out
 
 
-def band_noise(n: int, seed: int, f_start: float, f_end: float, q: float = 1.4, curve: float = 1.0) -> list[float]:
-    rng = random.Random(seed)
-    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
-    return biquad_bandpass_process(raw, f_start, f_end, q=q, curve=curve)
-
-
-def add_crackle(buf: list[float], start_s: float, dur_s: float, amp: float, density: float, seed: int, bright: float = 1.0) -> None:
-    """Short electric plasma micro-arcs/pops for real grit and energy."""
-    rng = random.Random(seed)
-    start_i = int(start_s * SAMPLE_RATE)
-    end_i = min(len(buf), start_i + int(dur_s * SAMPLE_RATE))
-    raw = [0.0] * (end_i - start_i)
-    pos = 0
-    while pos < len(raw):
-        gap = max(18, int(rng.expovariate(max(density, 1.0)) * SAMPLE_RATE))
-        pos += gap
-        if pos >= len(raw):
-            break
-        burst_len = rng.randint(4, 22)
-        polarity = 1.0 if rng.random() > 0.5 else -1.0
-        strength = rng.uniform(0.35, 1.0)
-        for j in range(min(burst_len, len(raw) - pos)):
-            env = math.exp(-j / (burst_len * 0.42))
-            raw[pos + j] += polarity * strength * env * (1.0 if j % 2 == 0 else -0.6)
-    filt = biquad_bandpass_process(raw, 1800.0 * bright, 5200.0 * bright, q=1.1)
-    for i, val in enumerate(filt):
-        u = i / max(len(filt) - 1, 1)
-        env = math.sin(math.pi * clamp01(u)) ** 0.55
-        buf[start_i + i] += val * env * amp
-
-
-def add_power_saw(
-    buf: list[float],
+def add_supersaw_stereo(
+    left: list[float],
+    right: list[float],
     start_s: float,
     dur_s: float,
-    f_start: float,
-    f_end: float,
+    freq: float,
     amp: float,
-    detune_cents: float = 14.0,
-    drive: float = 2.6,
-    filter_lo: float = 260.0,
-    filter_hi: float = 2200.0,
-    q: float = 2.0,
-    curve: float = 0.75,
-    attack_s: float = 0.012,
-    release_exp: float = 2.8,
+    spread_cents: float = 26.0,
+    voices: int = 7,
+    cutoff_hz: float = 1850.0,
+    attack_s: float = 0.004,
+    hold_s: float = 0.06,
+    decay_s: float = 0.16,
+    sub_amp: float = 0.65,
+    pitch_drop_semitones: float = 0.0,
+    seed: int = 1,
+    pulse_mix: float = 0.25,
 ) -> None:
-    """Detuned dual-saw + sub-square grit surge swept through a resonant lowpass filter."""
+    """Wide true-stereo stacked unison supersaw + square/sine sub-bass stab.
+
+    Opens immediately at full weight (flat Q=0.707 filter, zero resonant swoosh!).
+    """
+    rng = random.Random(seed)
     start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
+    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
     if n <= 0:
         return
-    det_ratio = 2.0 ** (detune_cents / 1200.0)
-    raw = [0.0] * n
-    p1 = 0.0
-    p2 = 0.37
-    p3 = 0.71
-    psub = 0.0
-    fm_phase = 0.0
+
+    # Build symmetric detune offsets across voices (e.g. -26 .. 0 .. +26 cents)
+    detunes = []
+    pans = []
+    for v in range(voices):
+        norm = (v / max(voices - 1, 1)) * 2.0 - 1.0  # -1..+1
+        detunes.append(2.0 ** ((norm * spread_cents) / 1200.0))
+        # Alternate L/R stereo width while keeping center voice dead center
+        if abs(norm) < 0.05:
+            pans.append(0.5)
+        else:
+            pans.append(0.5 + (0.49 if v % 2 == 0 else -0.49) * abs(norm) ** 0.55)
+
+    phases = [rng.random() for _ in range(voices)]
+    sub_phase_sq = 0.0
+    sub_phase_sin = 0.0
+    chorus_rate = rng.uniform(1.6, 2.5)
+    raw_l = [0.0] * n
+    raw_r = [0.0] * n
     two_pi = 2.0 * math.pi
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-        fc = f_start + (f_end - f_start) * (u ** curve)
-        # Tiny electric wobble via fast FM
-        wob = 1.0 + 0.012 * math.sin(fm_phase)
-        fm_phase += two_pi * (38.0 + 22.0 * u) / SAMPLE_RATE
-        f_inst = fc * wob
-        p1 = (p1 + f_inst / SAMPLE_RATE) % 1.0
-        p2 = (p2 + (f_inst * det_ratio) / SAMPLE_RATE) % 1.0
-        p3 = (p3 + (f_inst / det_ratio) / SAMPLE_RATE) % 1.0
-        psub = (psub + (f_inst * 0.5) / SAMPLE_RATE) % 1.0
-        saw = ((2.0 * p1 - 1.0) + (2.0 * p2 - 1.0) + (2.0 * p3 - 1.0)) / 3.0
-        sub = 0.42 if psub < 0.5 else -0.42
-        # Ring-mod edge for metallic holy-steel bite
-        edge = saw * (0.78 + 0.38 * math.sin(two_pi * f_inst * 1.498 * t))
-        raw[i] = soft_drive(edge * 0.78 + sub * 0.42, drive=drive)
+    v_norm = 1.0 / math.sqrt(voices)
 
-    filtered = biquad_lowpass_process(raw, filter_lo, filter_hi, q=q)
     for i in range(n):
         t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
+        # Subtle punchy pitch drop on attack only (e.g. 0-1.5 semitones, NOT a sweep)
+        if pitch_drop_semitones != 0.0:
+            f_inst = freq * (2.0 ** ((pitch_drop_semitones / 12.0) * math.exp(-t / 0.045)))
+        else:
+            f_inst = freq
+
+        # Gentle slow stereo chorus drift (keeps stack lush & alive without swoosh)
+        lfo = math.sin(two_pi * chorus_rate * t)
+        sl = 0.0
+        sr = 0.0
+        for v in range(voices):
+            drift = 1.0 + 0.0012 * lfo * (1 if v % 2 == 0 else -1)
+            inc = (f_inst * detunes[v] * drift) / SAMPLE_RATE
+            p = (phases[v] + inc) % 1.0
+            phases[v] = p
+            saw = 2.0 * p - 1.0
+            if pulse_mix > 0.0:
+                sq = 1.0 if p < 0.5 else -1.0
+                osc = saw * (1.0 - pulse_mix) + sq * pulse_mix
+            else:
+                osc = saw
+            pan = pans[v]
+            sl += osc * (1.0 - pan)
+            sr += osc * pan
+
+        sl *= v_norm
+        sr *= v_norm
+
+        # Thick dual sub-bass: centered sine fundamental (-1 oct) + subtle square growl
+        sub_inc = (f_inst * 0.5) / SAMPLE_RATE
+        sub_phase_sin = (sub_phase_sin + sub_inc) % 1.0
+        sub_phase_sq = (sub_phase_sq + (f_inst * 0.5) / SAMPLE_RATE) % 1.0
+        sub = (
+            math.sin(two_pi * sub_phase_sin) * 0.78
+            + (0.36 if sub_phase_sq < 0.5 else -0.36) * 0.32
+        ) * sub_amp
+
+        raw_l[i] = soft_drive(sl * 1.15 + sub * 0.72, drive=1.55, asym=0.03)
+        raw_r[i] = soft_drive(sr * 1.15 + sub * 0.72, drive=1.55, asym=0.03)
+
+    # Flat non-resonant lowpass to tame harsh digital aliasing while keeping full body
+    filt_l = biquad_lowpass_static(raw_l, cutoff_hz)
+    filt_r = biquad_lowpass_static(raw_r, cutoff_hz)
+
+    for i in range(n):
+        t = i / SAMPLE_RATE
         atk = 1.0 - math.exp(-t / max(attack_s, 0.001))
-        rel = math.exp(-max(0.0, u - 0.16) * release_exp)
-        tail = smoothstep(1.0, 0.86, u)
-        buf[start_i + i] += filtered[i] * atk * rel * tail * amp
+        if t <= hold_s:
+            env = 1.0
+        else:
+            env = math.exp(-(t - hold_s) / max(decay_s, 0.01))
+        # Crisp micro-fade at end so zero click
+        u = i / max(n - 1, 1)
+        tail = smoothstep(1.0, 0.90, u)
+        g = atk * env * tail * amp
+        left[start_i + i] += filt_l[i] * g
+        right[start_i + i] += filt_r[i] * g
 
 
-def add_kinetic_punch(buf: list[float], start_s: float, dur_s: float, f_start: float, f_end: float, amp: float, grit: float = 0.35) -> None:
-    """Chest-thumping transient impact drop (NOT a musical note)."""
+def add_techno_kick_sub(
+    left: list[float],
+    right: list[float],
+    start_s: float,
+    dur_s: float,
+    f_top: float,
+    f_root: float,
+    amp: float,
+    drive: float = 2.0,
+) -> None:
+    """Tight, deep techno sub-bass punch (centered mono low end)."""
     start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
+    n = min(int(dur_s * SAMPLE_RATE), len(left) - start_i)
     if n <= 0:
         return
     two_pi = 2.0 * math.pi
     phase = 0.0
     for i in range(n):
         t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-        freq = f_end + (f_start - f_end) * math.exp(-t * 24.0)
+        # Fast exponential kick pitch drop -> settles squarely on deep root bass
+        freq = f_root + (f_top - f_root) * math.exp(-t / 0.022)
         phase += two_pi * freq / SAMPLE_RATE
-        env = (1.0 - math.exp(-t / 0.0025)) * math.exp(-t * (6.5 + 3.0 * u))
-        sig = math.sin(phase) + grit * (1.0 if math.sin(phase) >= 0 else -1.0) * 0.35
-        buf[start_i + i] += soft_drive(sig, drive=2.2) * env * amp
+        env = (1.0 - math.exp(-t / 0.0018)) * math.exp(-t / (dur_s * 0.42))
+        tail = smoothstep(1.0, 0.85, i / max(n - 1, 1))
+        val = soft_drive(math.sin(phase), drive=drive, asym=0.05) * env * tail * amp
+        left[start_i + i] += val
+        right[start_i + i] += val
 
 
-def add_noise_roar(buf: list[float], start_s: float, dur_s: float, f_start: float, f_end: float, amp: float, seed: int, q: float = 1.3, attack_s: float = 0.015, decay_exp: float = 3.2, curve: float = 0.8) -> None:
+def add_tight_click(left: list[float], right: list[float], start_s: float, amp: float, seed: int, cutoff: float = 2600.0) -> None:
+    """Ultra-short 12ms percussive attack snap (zero swoosh tail)."""
+    n = int(0.018 * SAMPLE_RATE)
     start_i = int(start_s * SAMPLE_RATE)
-    n = min(int(dur_s * SAMPLE_RATE), len(buf) - start_i)
+    n = min(n, len(left) - start_i)
     if n <= 0:
         return
-    filt = band_noise(n, seed, f_start, f_end, q=q, curve=curve)
+    rng = random.Random(seed)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    filt = biquad_highpass_static(biquad_lowpass_static(raw, cutoff * 1.4), cutoff * 0.45)
     for i in range(n):
         t = i / SAMPLE_RATE
-        u = i / max(n - 1, 1)
-        atk = 1.0 - math.exp(-t / max(attack_s, 0.001))
-        rel = math.exp(-max(0.0, u - 0.14) * decay_exp)
-        tail = smoothstep(1.0, 0.82, u)
-        buf[start_i + i] += filt[i] * atk * rel * tail * amp
+        env = math.exp(-t / 0.0032)
+        v = soft_drive(filt[i] * 2.4, drive=2.0) * env * amp
+        left[start_i + i] += v
+        right[start_i + i] += v
 
 
-def add_transient_snap(buf: list[float], start_s: float, amp: float, seed: int, bright: float = 1.0) -> None:
-    """Crisp micro-impact click/spark at t=0 so every stack locks in with authority."""
-    n = int(0.045 * SAMPLE_RATE)
-    start_i = int(start_s * SAMPLE_RATE)
-    n = min(n, len(buf) - start_i)
-    filt = band_noise(n, seed, 2400.0 * bright, 900.0 * bright, q=1.0)
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        env = math.exp(-t / 0.009)
-        buf[start_i + i] += soft_drive(filt[i] * 2.2, drive=2.5) * env * amp
+def make_stack_sound(tier: int, profile: str) -> tuple[list[float], list[float]]:
+    """Synthesize deep, wide-stereo techno multi-oscillator chorus bass stabs.
 
-
-def make_stack_sound(tier: int, profile: str) -> list[float]:
-    """Synthesize gritty, high-energy power-surge SFX (no musical sine chimes!).
-
-    command       = heavier molten solar fire / plasma furnace
-    righteousness = tighter crackling celestial lightning / arc energy
+    Zero resonant envelope swooshes, zero bell sine chimes!
+    command       = darker sub-heavy industrial D-minor power stack (73.4 Hz / D2)
+    righteousness = tighter wide-chorus E-minor techno bass stack (82.4 Hz / E2)
     """
     is_rgt = (profile == "righteousness")
-    seed_base = 700 if is_rgt else 400
-    f_mul = 1.24 if is_rgt else 1.0
-    bright = 1.32 if is_rgt else 0.92
-    detune = 18.0 if is_rgt else 12.0
+    seed_base = 900 if is_rgt else 500
+    root = 82.41 if is_rgt else 73.42      # E2 vs D2 (sub layer drops to 41.2 / 36.7 Hz!)
+    fifth = root * 1.4983                   # power fifth
+    octave = root * 2.0                     # thick mid layer
+    minor_3rd = root * 1.1892               # dark moody minor color on climax
+    cutoff_scale = 1.18 if is_rgt else 0.94
+    spread = 30.0 if is_rgt else 24.0
 
     if tier == 1:
-        # Tight tactile charge lock-in: crisp spark snap + short gritty conduit pulse
-        dur = 0.34
-        buf = [0.0] * int(dur * SAMPLE_RATE)
-        add_kinetic_punch(buf, 0.00, 0.14, 155 * f_mul, 54, 0.56, grit=0.28)
-        add_transient_snap(buf, 0.00, 0.38, seed_base + 1, bright=bright)
-        add_power_saw(
-            buf, 0.00, 0.28,
-            f_start=92 * f_mul, f_end=150 * f_mul,
-            amp=0.55, detune_cents=detune, drive=2.5,
-            filter_lo=260 * bright, filter_hi=1250 * bright, q=2.2,
-            attack_s=0.008, release_exp=4.4,
+        # Crisp deep single techno bass stab — immediate chest hit + fat chorus body
+        dur = 0.28
+        n = int(dur * SAMPLE_RATE)
+        l, r = [0.0] * n, [0.0] * n
+        add_techno_kick_sub(l, r, 0.00, 0.16, 145, root * 0.75, 0.78, drive=1.9)
+        add_tight_click(l, r, 0.00, 0.30, seed_base + 1, cutoff=2400 * cutoff_scale)
+        add_supersaw_stereo(
+            l, r, 0.00, 0.25,
+            freq=root, amp=0.78, spread_cents=spread + 6, voices=7,
+            cutoff_hz=1900 * cutoff_scale, attack_s=0.003, hold_s=0.038, decay_s=0.10,
+            sub_amp=0.80, pulse_mix=0.30, seed=seed_base + 2,
         )
-        add_noise_roar(buf, 0.00, 0.26, 480 * bright, 1450 * bright, 0.30, seed_base + 2, q=1.8, attack_s=0.010, decay_exp=4.2)
-        add_crackle(buf, 0.01, 0.20, 0.26, density=55.0, seed=seed_base + 3, bright=bright)
-        buf = apply_reverb(buf, wet=0.10)
-        return normalize_punch(buf, drive=1.45, peak=0.72)
+        l = apply_reverb(l, wet=0.06)
+        r = apply_reverb(r, wet=0.06)
+        return normalize_stereo(l, r, drive=1.28, peak=0.78)
 
     if tier == 2:
-        # Stronger rising energy surge: punch + roaring upward sweep + crackling arc tail
-        dur = 0.44
-        buf = [0.0] * int(dur * SAMPLE_RATE)
-        add_kinetic_punch(buf, 0.00, 0.18, 195 * f_mul, 58, 0.66, grit=0.40)
-        add_transient_snap(buf, 0.00, 0.46, seed_base + 11, bright=bright * 1.1)
-        add_power_saw(
-            buf, 0.00, 0.38,
-            f_start=112 * f_mul, f_end=235 * f_mul,
-            amp=0.72, detune_cents=detune + 4, drive=3.0,
-            filter_lo=340 * bright, filter_hi=2150 * bright, q=2.4,
-            attack_s=0.010, release_exp=3.4,
+        # Deeper, wider power-fifth stacked stab (root + 5th + tight kick)
+        dur = 0.36
+        n = int(dur * SAMPLE_RATE)
+        l, r = [0.0] * n, [0.0] * n
+        add_techno_kick_sub(l, r, 0.00, 0.20, 165, root * 0.75, 0.86, drive=2.1)
+        add_tight_click(l, r, 0.00, 0.36, seed_base + 11, cutoff=2800 * cutoff_scale)
+        add_supersaw_stereo(
+            l, r, 0.00, 0.33,
+            freq=root, amp=0.78, spread_cents=spread + 10, voices=7,
+            cutoff_hz=2300 * cutoff_scale, attack_s=0.003, hold_s=0.058, decay_s=0.13,
+            sub_amp=0.85, pulse_mix=0.32, seed=seed_base + 12,
         )
-        add_noise_roar(buf, 0.00, 0.36, 560 * bright, 2600 * bright, 0.42, seed_base + 12, q=1.6, attack_s=0.012, decay_exp=3.5)
-        add_crackle(buf, 0.01, 0.32, 0.38, density=82.0, seed=seed_base + 13, bright=bright * 1.1)
-        buf = apply_reverb(buf, wet=0.13)
-        return normalize_punch(buf, drive=1.65, peak=0.80)
+        add_supersaw_stereo(
+            l, r, 0.00, 0.30,
+            freq=fifth, amp=0.52, spread_cents=spread + 12, voices=5,
+            cutoff_hz=2700 * cutoff_scale, attack_s=0.005, hold_s=0.048, decay_s=0.12,
+            sub_amp=0.18, pulse_mix=0.20, seed=seed_base + 13,
+        )
+        l = apply_reverb(l, wet=0.08)
+        r = apply_reverb(r, wet=0.08)
+        return normalize_stereo(l, r, drive=1.35, peak=0.84)
 
     if tier == 3:
-        # FULL OVERCHARGE / POWER SURGE! Visceral ignition + climbing turbine roar + razor crackle
-        dur = 0.68
-        buf = [0.0] * int(dur * SAMPLE_RATE)
-        # Dual punch: deep initial slam + secondary lock-on thump at 0.16s
-        add_kinetic_punch(buf, 0.00, 0.28, 220 * f_mul, 44, 0.88, grit=0.52)
-        add_kinetic_punch(buf, 0.16, 0.24, 280 * f_mul, 68, 0.52, grit=0.45)
-        add_transient_snap(buf, 0.00, 0.62, seed_base + 21, bright=bright * 1.25)
-        # Lower furnace body
-        add_power_saw(
-            buf, 0.00, 0.62,
-            f_start=88 * f_mul, f_end=265 * f_mul,
-            amp=0.86, detune_cents=detune + 8, drive=3.6,
-            filter_lo=280 * bright, filter_hi=3100 * bright, q=2.6,
-            curve=0.65, attack_s=0.009, release_exp=2.8,
+        # FULL OVERDRIVE TECHNO DOUBLE-STAB! Massive stacked unison bass chord + twin punch
+        dur = 0.62
+        n = int(dur * SAMPLE_RATE)
+        l, r = [0.0] * n, [0.0] * n
+        # Heavy double-pulse techno hit (bam - BAM!)
+        add_techno_kick_sub(l, r, 0.00, 0.22, 185, root * 0.5, 0.96, drive=2.4)
+        add_tight_click(l, r, 0.00, 0.42, seed_base + 21, cutoff=3100 * cutoff_scale)
+        add_supersaw_stereo(
+            l, r, 0.00, 0.16,
+            freq=root, amp=0.68, spread_cents=spread + 8, voices=7,
+            cutoff_hz=1900 * cutoff_scale, attack_s=0.002, hold_s=0.04, decay_s=0.075,
+            sub_amp=0.92, pulse_mix=0.35, seed=seed_base + 22,
         )
-        # Higher aggressive harmonic bite surging slightly behind
-        add_power_saw(
-            buf, 0.08, 0.50,
-            f_start=176 * f_mul, f_end=410 * f_mul,
-            amp=0.54, detune_cents=detune + 14, drive=3.2,
-            filter_lo=680 * bright, filter_hi=4200 * bright, q=2.8,
-            curve=0.70, attack_s=0.015, release_exp=3.0,
+        # Main massive locked-in dark power chord stack at 0.11s
+        add_techno_kick_sub(l, r, 0.11, 0.34, 195, root * 0.5, 1.00, drive=2.5)
+        add_tight_click(l, r, 0.11, 0.46, seed_base + 23, cutoff=3300 * cutoff_scale)
+        add_supersaw_stereo(
+            l, r, 0.11, 0.48,
+            freq=root, amp=0.86, spread_cents=spread + 14, voices=7,
+            cutoff_hz=2800 * cutoff_scale, attack_s=0.003, hold_s=0.11, decay_s=0.18,
+            sub_amp=0.90, pulse_mix=0.36, seed=seed_base + 24,
         )
-        # Roaring plasma jet sweeping up then sizzling out
-        add_noise_roar(buf, 0.00, 0.56, 360 * bright, 3400 * bright, 0.62, seed_base + 22, q=1.4, attack_s=0.012, decay_exp=2.9)
-        add_noise_roar(buf, 0.08, 0.42, 1600 * bright, 5200 * bright, 0.34, seed_base + 23, q=2.2, attack_s=0.018, decay_exp=3.4)
-        add_crackle(buf, 0.00, 0.58, 0.56, density=120.0, seed=seed_base + 24, bright=bright * 1.2)
-        buf = apply_reverb(buf, wet=0.16)
-        return normalize_punch(buf, drive=1.95, peak=0.90)
+        add_supersaw_stereo(
+            l, r, 0.11, 0.46,
+            freq=fifth, amp=0.66, spread_cents=spread + 16, voices=7,
+            cutoff_hz=3200 * cutoff_scale, attack_s=0.004, hold_s=0.095, decay_s=0.165,
+            sub_amp=0.32, pulse_mix=0.24, seed=seed_base + 25,
+        )
+        add_supersaw_stereo(
+            l, r, 0.11, 0.42,
+            freq=octave, amp=0.46, spread_cents=spread + 18, voices=5,
+            cutoff_hz=3600 * cutoff_scale, attack_s=0.004, hold_s=0.08, decay_s=0.15,
+            sub_amp=0.0, pulse_mix=0.18, seed=seed_base + 26,
+        )
+        l = apply_reverb(l, wet=0.10)
+        r = apply_reverb(r, wet=0.10)
+        return normalize_stereo(l, r, drive=1.45, peak=0.92)
 
-    # UNLEASH (tier == 4): violent plasma arc detonation & sweeping shockwave discharge!
-    dur = 0.64
-    buf = [0.0] * int(dur * SAMPLE_RATE)
-    # Huge sharp crack + massive low shockwave drop
-    add_kinetic_punch(buf, 0.00, 0.36, 260 * f_mul, 36, 1.00, grit=0.65)
-    add_transient_snap(buf, 0.00, 0.85, seed_base + 31, bright=bright * 1.4)
-    # Downward-ripping overloaded plasma core
-    add_power_saw(
-        buf, 0.00, 0.54,
-        f_start=340 * f_mul, f_end=64 * f_mul,
-        amp=0.88, detune_cents=detune + 18, drive=4.0,
-        filter_lo=3800 * bright, filter_hi=320 * bright, q=2.2,
-        curve=0.55, attack_s=0.003, release_exp=3.1,
+    # UNLEASH (tier == 4): earth-shaking low bass drop + thick wide-stereo power slam!
+    dur = 0.56
+    n = int(dur * SAMPLE_RATE)
+    l, r = [0.0] * n, [0.0] * n
+    add_techno_kick_sub(l, r, 0.00, 0.44, 210, 34.6, 1.05, drive=2.6)
+    add_tight_click(l, r, 0.00, 0.56, seed_base + 31, cutoff=3500 * cutoff_scale)
+    add_supersaw_stereo(
+        l, r, 0.00, 0.50,
+        freq=root, amp=0.88, spread_cents=spread + 18, voices=7,
+        cutoff_hz=2400 * cutoff_scale, attack_s=0.002, hold_s=0.08, decay_s=0.19,
+        sub_amp=0.92, pitch_drop_semitones=2.0, pulse_mix=0.40, seed=seed_base + 32,
     )
-    # Ferocious broadband shockwave roar sweeping downward
-    add_noise_roar(buf, 0.00, 0.56, 4400 * bright, 420 * bright, 0.84, seed_base + 32, q=1.1, attack_s=0.003, decay_exp=2.7, curve=0.55)
-    add_noise_roar(buf, 0.00, 0.44, 1800 * bright, 260 * bright, 0.54, seed_base + 33, q=1.6, attack_s=0.004, decay_exp=3.2, curve=0.6)
-    # Scattered post-detonation ember crackles
-    add_crackle(buf, 0.00, 0.52, 0.68, density=145.0, seed=seed_base + 34, bright=bright * 1.25)
-    buf = apply_reverb(buf, wet=0.18)
-    return normalize_punch(buf, drive=2.10, peak=0.92)
+    add_supersaw_stereo(
+        l, r, 0.00, 0.46,
+        freq=minor_3rd * 0.5 * 2.0, amp=0.38, spread_cents=spread + 16, voices=5,
+        cutoff_hz=2400 * cutoff_scale, attack_s=0.004, hold_s=0.06, decay_s=0.16,
+        sub_amp=0.0, pitch_drop_semitones=1.5, pulse_mix=0.22, seed=seed_base + 33,
+    )
+    add_supersaw_stereo(
+        l, r, 0.00, 0.48,
+        freq=fifth, amp=0.60, spread_cents=spread + 20, voices=7,
+        cutoff_hz=2900 * cutoff_scale, attack_s=0.003, hold_s=0.07, decay_s=0.18,
+        sub_amp=0.22, pitch_drop_semitones=2.0, pulse_mix=0.25, seed=seed_base + 34,
+    )
+    l = apply_reverb(l, wet=0.11)
+    r = apply_reverb(r, wet=0.11)
+    return normalize_stereo(l, r, drive=1.52, peak=0.92)
 
 
-def write_ogg(path: str, samples: list[float]) -> None:
+def write_ogg_stereo(path: str, left: list[float], right: list[float]) -> None:
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
         wav_path = tmp.name
     try:
+        n = min(len(left), len(right))
+        interleaved = [0] * (n * 2)
+        for i in range(n):
+            interleaved[i * 2] = int(max(-32767, min(32767, round(left[i] * 32767))))
+            interleaved[i * 2 + 1] = int(max(-32767, min(32767, round(right[i] * 32767))))
         with wave.open(wav_path, "wb") as wf:
-            wf.setnchannels(1)
+            wf.setnchannels(2)
             wf.setsampwidth(2)
             wf.setframerate(SAMPLE_RATE)
-            pcm = struct.pack("<" + "h" * len(samples), *[int(max(-32767, min(32767, round(s * 32767)))) for s in samples])
-            wf.writeframes(pcm)
-        # Native ffmpeg vorbis encoder works reliably in stereo (-ac 2) with -strict -2.
+            wf.writeframes(struct.pack("<" + "h" * len(interleaved), *interleaved))
         subprocess.run(
             [
                 "ffmpeg", "-y", "-loglevel", "error",
                 "-i", wav_path,
                 "-ac", "2",
                 "-c:a", "vorbis", "-strict", "-2",
-                "-b:a", "96k",
+                "-b:a", "128k",
                 path,
             ],
             check=True,
@@ -731,15 +778,16 @@ def write_ogg(path: str, samples: list[float]) -> None:
             os.remove(wav_path)
 
 
-def sound_stats(samples: list[float]) -> str:
-    n = len(samples)
+def sound_stats(left: list[float], right: list[float]) -> str:
+    n = len(left)
     if n == 0:
         return "empty"
-    peak = max(abs(s) for s in samples)
-    rms = math.sqrt(sum(s * s for s in samples) / n)
-    zcr = sum(1 for i in range(1, n) if (samples[i] >= 0) != (samples[i - 1] >= 0)) / (n / SAMPLE_RATE)
+    peak = max(max(abs(s) for s in left), max(abs(s) for s in right))
+    rms = math.sqrt((sum(s * s for s in left) + sum(s * s for s in right)) / (2 * n))
+    zcr = sum(1 for i in range(1, n) if (left[i] >= 0) != (left[i - 1] >= 0)) / (n / SAMPLE_RATE)
+    diff = math.sqrt(sum((left[i] - right[i]) ** 2 for i in range(n)) / n)
     dur = n / SAMPLE_RATE
-    return f"dur={dur:.2f}s peak={peak:.2f} rms={rms:.2f} zcr={zcr:.0f}Hz"
+    return f"dur={dur:.2f}s peak={peak:.2f} rms={rms:.2f} zcr={zcr:.0f}Hz width={diff:.2f}"
 
 
 def main() -> None:
@@ -814,10 +862,10 @@ def main() -> None:
         ("unleash_righteousness", 4, "righteousness"),
     ]
     for name, tier, profile in sounds:
-        samples = make_stack_sound(tier, profile)
+        left, right = make_stack_sound(tier, profile)
         out_ogg = os.path.join(SOUND_DIR, f"{name}.ogg")
-        write_ogg(out_ogg, samples)
-        print(f"wrote {name}.ogg ({sound_stats(samples)})")
+        write_ogg_stereo(out_ogg, left, right)
+        print(f"wrote {name}.ogg ({sound_stats(left, right)})")
 
 
 if __name__ == "__main__":
