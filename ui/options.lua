@@ -271,15 +271,15 @@ local function buildWindow(db)
   end)
   chBtn:SetPoint("TOPLEFT", f, "TOPLEFT", 288, y)
 
-  local modeBtn = makeButton(f, "Custom OGG", 76, 22, function(self)
+  local modeBtn = makeButton(f, "Game+Tone", 76, 22, function(self)
     activeDB.sound.mode = (activeDB.sound.mode == "custom") and "blizzard" or "custom"
-    self.label:SetText(activeDB.sound.mode == "custom" and "Custom" or "Blizzard")
+    self.label:SetText(activeDB.sound.mode == "custom" and "Game+Tone" or "Game Only")
   end)
   modeBtn:SetPoint("LEFT", chBtn, "RIGHT", 4, 0)
 
   refreshers[#refreshers + 1] = function()
     chBtn.label:SetText(activeDB.sound.channel)
-    modeBtn.label:SetText(activeDB.sound.mode == "custom" and "Custom" or "Blizzard")
+    modeBtn.label:SetText(activeDB.sound.mode == "custom" and "Game+Tone" or "Game Only")
   end
 
   y = y - 28
