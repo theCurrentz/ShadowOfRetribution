@@ -15,6 +15,7 @@ Tracks **Unsealed Wrath** (`1310735`) Echo stacks with Spell Activation Overlay-
 | `/sor` | Open configuration window (also listed under Options → AddOns) |
 | `/sor test` | Run scripted showcase (`0 → 1 → 2 → 3 → swap → unleash`) with particles & sound |
 | `/sor lock` | Unlock/lock symmetric drag positioning with center symmetry guides |
+| `/sor opacity <10-100>` | Set overlay opacity (also adjustable via the Opacity slider in `/sor`) |
 | `/sor probe` | Print live build info, `C_Secrets.ShouldAurasBeSecret()`, and Echo/Seal buff matches |
 | `/sor mute` | Toggle sound effects on/off |
 | `/sor reset` | Reset all settings to defaults |

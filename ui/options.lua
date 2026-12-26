@@ -244,9 +244,9 @@ local function buildWindow(db)
   makeSlider(f, "Vertical Offset", 18, y, 198, -260, 260, 2, "%d px",
     function() return activeDB.offsetY end,
     function(v) activeDB.offsetY = v end)
-  makeSlider(f, "Overall Alpha", 236, y, 200, 0.20, 1.00, 0.05, "%.2f",
-    function() return activeDB.alpha end,
-    function(v) activeDB.alpha = v end)
+  makeSlider(f, "Opacity", 236, y, 200, 10, 100, 5, "%d%%",
+    function() return math.floor((activeDB.alpha or 0.95) * 100 + 0.5) end,
+    function(v) activeDB.alpha = v / 100 end)
 
   y = y - 38
   makeSlider(f, "Glow Intensity", 18, y, 198, 0.30, 1.80, 0.05, "%.2f",
@@ -349,7 +349,7 @@ local function buildWindow(db)
   -- Footer hint
   local foot = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   foot:SetPoint("BOTTOM", f, "BOTTOM", 0, 14)
-  foot:SetText("/sor  |  /sor test  |  /sor lock  |  /sor probe  |  /sor mute  |  /sor reset")
+  foot:SetText("/sor  |  /sor test  |  /sor lock  |  /sor opacity <10-100>  |  /sor probe  |  /sor reset")
 
   return f
 end

@@ -153,4 +153,44 @@ left = Logic.Step(st, {
 }, sideMap, 50)
 assert(left.stacks == 3 and left.isMax == true, "clamps stacks above 3 safely")
 
+-- 14. Tracker treats nil (absent) auras as absent, NOT secret
+assert(loadfile(root .. "core/tracker.lua"))("ShadowOfRetribution", ns)
+local Tracker = ns.Tracker
+_G.C_Secrets = { ShouldAurasBeSecret = function() return false end }
+_G.issecretvalue = function(v) return type(v) == "table" and v.__secret == true end
+_G.issecrettable = function(t) return type(t) == "table" and t.__secretTable == true end
+_G.C_UnitAuras = {
+  GetPlayerAuraBySpellID = function(id)
+    if id == 1311703 then
+      return { applications = 2, duration = 15, expirationTime = 115, spellId = 1311703, name = "Echo of Command" }
+    end
+    return nil
+  end,
+  GetAuraDataBySpellName = function() return nil end,
+}
+
+local snap = Tracker.ReadSnapshot(ns.DEFAULTS)
+assert(snap.secret == false, "absent sibling Echoes must NOT trigger secret=true")
+assert(snap.echoes.command and snap.echoes.command.stacks == 2, "reads active Echo of Command stacks")
+assert(snap.echoes.righteousness == nil, "absent Echo of Righteousness stays nil")
+
+-- 15. Tracker still reports secret=true when a real secret table/value appears
+_G.C_UnitAuras.GetPlayerAuraBySpellID = function(id)
+  if id == 1311703 then
+    return { __secretTable = true }
+  end
+  return nil
+end
+local secretSnap = Tracker.ReadSnapshot(ns.DEFAULTS)
+assert(secretSnap.secret == true, "secret aura table triggers secret=true")
+
+_G.C_UnitAuras.GetPlayerAuraBySpellID = function(id)
+  if id == 1311703 then
+    return { applications = { __secret = true }, duration = 15, expirationTime = 115 }
+  end
+  return nil
+end
+local secretFieldSnap = Tracker.ReadSnapshot(ns.DEFAULTS)
+assert(secretFieldSnap.secret == true, "secret applications field triggers secret=true")
+
 print("logic_spec OK")

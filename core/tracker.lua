@@ -50,7 +50,10 @@ local function aurasAreSecret()
 end
 
 local function extractAuraData(aura)
-  if aura == nil or isSecretTable(aura) or isSecretValue(aura) then
+  if aura == nil then
+    return nil, false
+  end
+  if isSecretTable(aura) or isSecretValue(aura) then
     return nil, true
   end
   if type(aura) ~= "table" then

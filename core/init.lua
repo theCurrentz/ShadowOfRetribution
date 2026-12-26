@@ -182,12 +182,33 @@ end
 
 function ns.HandleSlash(input)
   input = (input or ""):match("^%s*(.-)%s*$") or ""
-  local cmd = input:match("^(%S+)") or ""
-  cmd = cmd:lower()
+  local cmd, rest = input:match("^(%S+)%s*(.*)$")
+  cmd = (cmd or ""):lower()
 
   if cmd == "" or cmd == "config" or cmd == "options" or cmd == "opt" then
     if ns.Options and ns.Options.Toggle then
       ns.Options.Toggle()
+    end
+  elseif cmd == "opacity" or cmd == "alpha" then
+    local val = tonumber(rest)
+    if val then
+      if val > 1 then
+        val = val / 100
+      end
+      if val < 0.10 then val = 0.10 end
+      if val > 1.00 then val = 1.00 end
+      val = math.floor(val * 20 + 0.5) / 20
+      local cfg = ns.GetDB()
+      cfg.alpha = val
+      if ns.Overlay and ns.Overlay.ApplyLayout then
+        ns.Overlay.ApplyLayout(cfg)
+      end
+      if ns.Options and ns.Options.Refresh then
+        ns.Options.Refresh()
+      end
+      ns.Print(string.format("Opacity set to %d%%.", math.floor(val * 100 + 0.5)))
+    else
+      ns.Print(string.format("Opacity is %d%%. Usage: /sor opacity <10-100>", math.floor((ns.GetDB().alpha or 0.95) * 100 + 0.5)))
     end
   elseif cmd == "test" or cmd == "preview" or cmd == "demo" then
     ns.StartPreview()
@@ -211,7 +232,7 @@ function ns.HandleSlash(input)
   elseif cmd == "reset" then
     ns.ResetDefaults()
   else
-    ns.Print("Commands: /sor (options), /sor test, /sor lock, /sor probe, /sor mute, /sor reset")
+    ns.Print("Commands: /sor (options), /sor test, /sor lock, /sor opacity <10-100>, /sor probe, /sor mute, /sor reset")
   end
 end
 
