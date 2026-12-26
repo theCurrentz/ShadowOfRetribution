@@ -1,7 +1,8 @@
 --[[
-  Purpose: Plays the built-in WoW Missile Barrage proc sound (FileDataID 568341,
-           with Classic-safe fallbacks) for Shadow of Retribution Echo cues.
-  Deps: PlaySoundFile, PlaySound, SOUNDKIT
+  Purpose: Plays Blizzard's Missile Barrage proc sound (FileDataID 568341, with
+           Classic-safe fallbacks) paired with a low rumbley rising cadence
+           undertone across Stack 1 -> Stack 2 -> Stack 3 -> Unleash.
+  Deps: ns.SOUND_PATH, ns.ECHOES, PlaySoundFile, PlaySound, SOUNDKIT
   Public: ns.Audio.PlayStack(stacks, echoKey, cfg),
           ns.Audio.PlayUnleash(echoKey, wasMax, cfg),
           ns.Audio.Preview(cue, profile, cfg)
@@ -22,6 +23,14 @@ local MISSILE_BARRAGE_IDS = {
   568922, -- alert_dr_clearcasting.ogg
   569649, -- clearcasting_impact_chest.ogg (Classic fallback)
 }
+
+local function resolveProfile(echoKey, cfg)
+  local meta = ns.ECHOES and ns.ECHOES[echoKey]
+  if meta and meta.soundProfile == "righteousness" then
+    return "righteousness"
+  end
+  return "command"
+end
 
 local function channelOf(cfg)
   local ch = cfg and cfg.sound and cfg.sound.channel
@@ -63,12 +72,26 @@ local function playMissileBarrage(channel)
   return false
 end
 
+local function playRumbleCadence(cue, profile, channel)
+  if type(PlaySoundFile) ~= "function" or not ns.SOUND_PATH then
+    return false
+  end
+  local path = ns.SOUND_PATH .. cue .. "_" .. profile .. ".ogg"
+  local ok, willPlay = pcall(PlaySoundFile, path, channel)
+  return ok and willPlay ~= false
+end
+
 function Audio.Preview(cue, profile, cfg)
   local soundCfg = cfg and cfg.sound
   if not soundCfg then
     return
   end
-  playMissileBarrage(channelOf(cfg))
+  profile = (profile == "righteousness") and "righteousness" or "command"
+  local channel = channelOf(cfg)
+  playMissileBarrage(channel)
+  if soundCfg.mode ~= "blizzard" then
+    playRumbleCadence(cue, profile, channel)
+  end
 end
 
 function Audio.PlayStack(stacks, echoKey, cfg)
@@ -98,10 +121,11 @@ function Audio.PlayStack(stacks, echoKey, cfg)
   if not cue then
     return
   end
-  if shouldThrottle(cue, highPriority) then
+  local profile = resolveProfile(echoKey, cfg)
+  if shouldThrottle(cue .. "_" .. profile, highPriority) then
     return
   end
-  Audio.Preview(cue, nil, cfg)
+  Audio.Preview(cue, profile, cfg)
 end
 
 function Audio.PlayUnleash(echoKey, wasMax, cfg)
@@ -109,8 +133,9 @@ function Audio.PlayUnleash(echoKey, wasMax, cfg)
   if not soundCfg or not soundCfg.enabled or not soundCfg.unleash then
     return
   end
-  if shouldThrottle("unleash", wasMax == true) then
+  local profile = resolveProfile(echoKey, cfg)
+  if shouldThrottle("unleash_" .. profile, wasMax == true) then
     return
   end
-  Audio.Preview("unleash", nil, cfg)
+  Audio.Preview("unleash", profile, cfg)
 end

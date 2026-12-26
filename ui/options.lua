@@ -257,10 +257,13 @@ local function buildWindow(db)
     function(v) activeDB.particleDensity = v end)
 
   -- Audio section
-  y = makeSection(f, "Proc Sound (Missile Barrage)", y - 42)
+  y = makeSection(f, "Proc Sound (Missile Barrage + Low Rumble)", y - 42)
   makeCheck(f, "Enable Sound", 18, y,
     function() return activeDB.sound.enabled end,
     function(v) activeDB.sound.enabled = v end)
+  makeCheck(f, "Low Rumble Cadence", 142, y,
+    function() return activeDB.sound.mode ~= "blizzard" end,
+    function(v) activeDB.sound.mode = v and "custom" or "blizzard" end)
 
   local chBtn = makeButton(f, "SFX", 96, 22, function(self)
     activeDB.sound.channel = cycleChannel(activeDB.sound.channel)

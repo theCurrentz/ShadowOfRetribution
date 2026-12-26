@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Generate subtle background musical cadence undertones (OGG Vorbis)
-to layer gracefully beneath built-in WoW spell sounds in ui/audio.lua.
+"""Generate low, rumbley background cadence undertones (OGG Vorbis)
+designed to sit underneath Blizzard's bright Missile Barrage proc (568341).
 
-Purpose:
-  Blizzard's built-in FileDataIDs provide 100% of the lightning/holy/arcane
-  impact grit. These quiet, warm stereo pad tones add a clear rising musical
-  cadence across Stack 1 -> Stack 2 -> Stack 3 -> Unleash (major resolution)
-  without fighting the game SFX.
+Missile Barrage owns the shimmering mids/highs; these tones stay strictly
+dark and low (< 600 Hz) with warm sub-bass, dark distant thunder rumble,
+and a clear rising pitch cadence across Stack 1 -> Stack 2 -> Stack 3 -> Unleash.
 
 Pure stdlib Python + ffmpeg (Vorbis 160k stereo).
 """
@@ -37,7 +35,7 @@ def smoothstep(e0: float, e1: float, x: float) -> float:
 
 
 def lowpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
-    w = TWO_PI * max(30.0, min(hz, SAMPLE_RATE * 0.45)) / SAMPLE_RATE
+    w = TWO_PI * max(25.0, min(hz, SAMPLE_RATE * 0.45)) / SAMPLE_RATE
     c = math.cos(w)
     a = math.sin(w) / (2.0 * q)
     a0 = 1.0 + a
@@ -54,7 +52,7 @@ def lowpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
 
 
 def highpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
-    w = TWO_PI * max(20.0, min(hz, SAMPLE_RATE * 0.45)) / SAMPLE_RATE
+    w = TWO_PI * max(18.0, min(hz, SAMPLE_RATE * 0.45)) / SAMPLE_RATE
     c = math.cos(w)
     a = math.sin(w) / (2.0 * q)
     a0 = 1.0 + a
@@ -70,77 +68,56 @@ def highpass(samples: list[float], hz: float, q: float = 0.707) -> list[float]:
     return out
 
 
-def soft_reverb(left: list[float], right: list[float], wet: float = 0.42, rt60: float = 1.1) -> tuple[list[float], list[float]]:
-    n = len(left)
-    delays_ms = [31.7, 41.3, 53.1, 67.7, 79.3, 91.9]
-    k = len(delays_ms)
-    lens = [int(SAMPLE_RATE * ms / 1000.0) for ms in delays_ms]
-    gains = [10.0 ** (-3.0 * (d / SAMPLE_RATE) / rt60) for d in lens]
-    bufs = [[0.0] * d for d in lens]
-    idxs = [0] * k
-    lps = [0.0] * k
-    ol = [0.0] * n
-    orr = [0.0] * n
-    hk = 2.0 / k
-    inorm = 1.0 / math.sqrt(k)
+def _brown(n: int, rng: random.Random) -> list[float]:
+    out = [0.0] * n
+    acc = 0.0
     for i in range(n):
-        mid = (left[i] + right[i]) * 0.5
-        side = (left[i] - right[i]) * 0.5
-        vals = [0.0] * k
-        tot = 0.0
-        for j in range(k):
-            lp = lps[j] * 0.38 + bufs[j][idxs[j]] * 0.62
-            lps[j] = lp
-            vals[j] = lp * gains[j]
-            tot += vals[j]
-        hs = tot * hk
-        yl = yr = 0.0
-        for j in range(k):
-            bufs[j][idxs[j]] = (vals[j] - hs) + (mid + (side if (j & 1) == 0 else -side)) * inorm
-            idxs[j] = (idxs[j] + 1) % lens[j]
-            if (j & 1) == 0:
-                yl += vals[j]
-            else:
-                yr += vals[j]
-        ol[i] = left[i] + yl * wet * 0.48
-        orr[i] = right[i] + yr * wet * 0.48
-    return ol, orr
+        acc = acc * 0.993 + rng.uniform(-1.0, 1.0) * 0.14
+        out[i] = max(-1.0, min(1.0, acc))
+    return out
 
 
-def make_cadence_tone(tier: int, profile: str) -> tuple[list[float], list[float]]:
-    """Warm, quiet, velvet stereo pad tone providing a musical 1->2->3->Unleash cadence."""
+def make_rumble_cadence(tier: int, profile: str) -> tuple[list[float], list[float]]:
+    """Deep, dark, rumbley sub-bass + distant thunder tremor with rising cadence."""
     is_rgt = (profile == "righteousness")
-    rng = random.Random((8400 if is_rgt else 4400) + tier * 29)
-    # Command = D (D3 146.83 Hz), Righteousness = E (E3 164.81 Hz)
-    root = 164.81 if is_rgt else 146.83
+    rng = random.Random((9400 if is_rgt else 5400) + tier * 31)
+    rng_r = random.Random((9500 if is_rgt else 5500) + tier * 31)
+
+    # Low register: Command = D2 (73.42 Hz), Righteousness = E2 (82.41 Hz)
+    root = 82.41 if is_rgt else 73.42
     st = lambda s: root * (2.0 ** (s / 12.0))  # noqa: E731
 
     if tier == 1:
-        dur = 0.62
-        notes = [(st(0), 1.0)]                                              # root
-        atk, rel, lp_hz, target_rms, target_pk = 0.025, 0.22, 1400.0, 0.065, 0.30
+        dur = 0.60
+        notes = [(st(-12), 0.70), (st(0), 1.00)]                               # D1 + D2 deep root rumble
+        atk, rel, lp_hz, rumble_mix = 0.018, 0.22, 340.0, 0.55
+        target_rms, target_pk = 0.095, 0.36
     elif tier == 2:
-        dur = 0.80
-        notes = [(st(0), 0.75), (st(7), 1.0)]                               # root + fifth (rising tension)
-        atk, rel, lp_hz, target_rms, target_pk = 0.028, 0.28, 1750.0, 0.075, 0.34
+        dur = 0.78
+        notes = [(st(-12), 0.65), (st(0), 0.85), (st(7), 0.95)]                # D1 + D2 + A2 rising fifth
+        atk, rel, lp_hz, rumble_mix = 0.020, 0.30, 420.0, 0.62
+        target_rms, target_pk = 0.112, 0.42
     elif tier == 3:
-        dur = 1.15
-        notes = [(st(0), 0.65), (st(7), 0.85), (st(12), 1.0), (st(15), 0.50)]  # full minor overcharge
-        atk, rel, lp_hz, target_rms, target_pk = 0.032, 0.40, 2100.0, 0.085, 0.38
+        dur = 1.10
+        notes = [(st(-12), 0.70), (st(0), 0.85), (st(7), 0.90), (st(12), 0.95)]  # D1 + D2 + A2 + D3 overcharge
+        atk, rel, lp_hz, rumble_mix = 0.022, 0.42, 520.0, 0.72
+        target_rms, target_pk = 0.128, 0.48
     else:
-        dur = 1.45
-        notes = [(st(-12), 0.60), (st(0), 0.85), (st(7), 0.90), (st(12), 0.85), (st(16), 0.72)]  # major Picardy release
-        atk, rel, lp_hz, target_rms, target_pk = 0.024, 0.52, 2400.0, 0.092, 0.42
+        dur = 1.42
+        notes = [(st(-12), 0.85), (st(0), 0.90), (st(7), 0.85), (st(12), 0.80), (st(16), 0.62)]  # low major release
+        atk, rel, lp_hz, rumble_mix = 0.016, 0.56, 580.0, 0.85
+        target_rms, target_pk = 0.145, 0.54
 
     n = int(dur * SAMPLE_RATE)
-    out_l = [0.0] * n
-    out_r = [0.0] * n
-    detunes = [-10.0, -3.5, 3.5, 10.0]
+    tone_l = [0.0] * n
+    tone_r = [0.0] * n
+    detunes = [-11.0, -3.5, 3.5, 11.0]
 
+    # 1) Dark low-octave rumbling drone/chord (stays cleanly under 580 Hz)
     for f0, ng in notes:
         for vi, cents in enumerate(detunes):
             f = f0 * (2.0 ** (cents / 1200.0))
-            pan = 0.18 + 0.64 * (vi / (len(detunes) - 1))
+            pan = 0.28 + 0.44 * (vi / (len(detunes) - 1))
             gl = math.cos(pan * math.pi * 0.5) * ng
             gr = math.sin(pan * math.pi * 0.5) * ng
             ph = rng.uniform(0.0, TWO_PI)
@@ -148,24 +125,47 @@ def make_cadence_tone(tier: int, profile: str) -> tuple[list[float], list[float]
             for i in range(n):
                 t = i / SAMPLE_RATE
                 u = i / max(n - 1, 1)
-                env = smoothstep(0.0, atk, t) * math.exp(-max(0.0, t - atk) / rel) * smoothstep(1.0, 0.82, u)
-                # Warm organ/pad blend (fundamental + gentle 2nd & 3rd harmonics, zero harsh buzz)
-                s = (math.sin(ph) + 0.32 * math.sin(2.0 * ph) + 0.11 * math.sin(3.0 * ph)) * env
-                out_l[i] += s * gl
-                out_r[i] += s * gr
+                env = smoothstep(0.0, atk, t) * math.exp(-max(0.0, t - atk) / rel) * smoothstep(1.0, 0.78, u)
+                # Warm dark sub + soft saw grit (low-passed heavily so it rumbles, never buzzes)
+                s = (0.68 * math.sin(ph) + 0.24 * math.sin(2.0 * ph) + 0.08 * math.sin(3.0 * ph)) * env
+                tone_l[i] += s * gl
+                tone_r[i] += s * gr
                 ph += dph
 
-    out_l = highpass(lowpass(out_l, lp_hz), 65.0)
-    out_r = highpass(lowpass(out_r, lp_hz), 65.0)
-    out_l, out_r = soft_reverb(out_l, out_r, wet=0.45, rt60=0.95 + 0.15 * tier)
+    tone_l = highpass(lowpass(tone_l, lp_hz), 28.0)
+    tone_r = highpass(lowpass(tone_r, lp_hz), 28.0)
 
-    # Master intentionally quiet so it sits smoothly beneath Blizzard's full-volume game SFX
+    # 2) Distant rolling low thunder tremor (32-160 Hz stereo brown-noise roll)
+    bn_l = highpass(lowpass(_brown(n, rng), 155.0), 30.0)
+    bn_r = highpass(lowpass(_brown(n, rng_r), 160.0), 30.0)
+    rum_l = [0.0] * n
+    rum_r = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = i / max(n - 1, 1)
+        # Subtle rolling swell + secondary distant thunder wave
+        env = smoothstep(0.0, 0.025, t) * (
+            math.exp(-t / (rel * 0.85))
+            + 0.42 * (1.0 if t > 0.14 else 0.0) * math.exp(-max(0.0, t - 0.14) / (rel * 1.15))
+        ) * smoothstep(1.0, 0.72, u)
+        rum_l[i] = bn_l[i] * env
+        rum_r[i] = bn_r[i] * env
+
+    # Normalize rumble relative to tone before summing
+    t_rms = math.sqrt((sum(v * v for v in tone_l) + sum(v * v for v in tone_r)) / (2.0 * n)) or 1e-6
+    r_rms = math.sqrt((sum(v * v for v in rum_l) + sum(v * v for v in rum_r)) / (2.0 * n)) or 1e-6
+    r_scale = (t_rms * rumble_mix) / r_rms
+
+    out_l = [math.tanh((tone_l[i] + rum_l[i] * r_scale) * 1.15) for i in range(n)]
+    out_r = [math.tanh((tone_r[i] + rum_r[i] * r_scale) * 1.15) for i in range(n)]
+
+    # Master cleanly to subtle low-end level beneath Missile Barrage
     rms = math.sqrt((sum(v * v for v in out_l) + sum(v * v for v in out_r)) / (2.0 * n))
     pk = max(max(abs(v) for v in out_l), max(abs(v) for v in out_r), 1e-6)
     g = min(target_rms / max(rms, 1e-6), target_pk / pk)
     out_l = [v * g for v in out_l]
     out_r = [v * g for v in out_r]
-    fade = min(n, int(0.025 * SAMPLE_RATE))
+    fade = min(n, int(0.028 * SAMPLE_RATE))
     for i in range(fade):
         f = i / fade
         out_l[n - 1 - i] *= f
@@ -208,7 +208,7 @@ def generate_all(sound_dir: str) -> None:
     for profile in ("command", "righteousness"):
         for tier, cue in ((1, "stack_1"), (2, "stack_2"), (3, "stack_3"), (4, "unleash")):
             name = f"{cue}_{profile}"
-            left, right = make_cadence_tone(tier, profile)
+            left, right = make_rumble_cadence(tier, profile)
             write_ogg_stereo(os.path.join(sound_dir, f"{name}.ogg"), left, right)
             pk = max(max(abs(v) for v in left), max(abs(v) for v in right))
             rms = math.sqrt((sum(v * v for v in left) + sum(v * v for v in right)) / (2.0 * len(left)))
