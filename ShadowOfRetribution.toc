@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Shadow of Retribution
+## IconTexture: Interface\Icons\Spell_Holy_SealOfCommand
+## Notes: Tracks Unsealed Wrath Echo stacks with Spell Activation Overlay holy arcs, particle effects, and holy magic sounds.
+## Author: Parker Westfall
+## Version: 0.1.0
+## SavedVariables: ShadowOfRetributionDB
+
+core\spells.lua
+core\logic.lua
+core\tracker.lua
+ui\audio.lua
+ui\particles.lua
+ui\overlay.lua
+ui\options.lua
+core\init.lua
