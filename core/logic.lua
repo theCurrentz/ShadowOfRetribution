@@ -19,6 +19,11 @@ function Logic.NewState()
     echoes = {},    -- [echoKey] = { stacks, duration, expirationTime, side }
     sides = { left = nil, right = nil },
     activeSealKey = nil,
+    returnToSealKey = nil,
+    cashInSealKey = nil,
+    returnWindowUntil = nil,
+    missingSeal = false,
+    crusaderSwap = false,
     wasSecret = false,
   }
 end
@@ -128,23 +133,33 @@ function Logic.AssignSides(activeEchoes, sideMap, prevSides)
   return result
 end
 
-local function computeSwapState(echoKey, stacks, activeSealKey)
-  if stacks < MAX_STACKS then
-    return "none"
+local function computeSwapState(echoKey, stacks, activeSealKey, state, crusaderSwap)
+  if stacks >= MAX_STACKS then
+    if not activeSealKey or activeSealKey == echoKey then
+      return "swap_seal", nil
+    end
+    return "swing_unleash", nil
   end
-  if not activeSealKey then
-    return "swap_seal"
+  if crusaderSwap and echoKey == "crusader" and activeSealKey == "crusader" then
+    return "swap_seal", nil
   end
-  if activeSealKey == echoKey then
-    return "swap_seal"
+  if stacks == 1
+    and state
+    and state.returnToSealKey
+    and state.cashInSealKey == echoKey
+    and activeSealKey == echoKey
+    and state.returnToSealKey ~= echoKey
+  then
+    return "swap_back", state.returnToSealKey
   end
-  return "swing_unleash"
+  return "none", nil
 end
 
-local function makeSlot(echoKey, data, side, activeSealKey)
+local function makeSlot(echoKey, data, side, activeSealKey, state, crusaderSwap)
   if not echoKey or not data or data.stacks <= 0 then
     return nil
   end
+  local swapState, returnSealKey = computeSwapState(echoKey, data.stacks, activeSealKey, state, crusaderSwap)
   return {
     key = echoKey,
     side = side,
@@ -153,7 +168,8 @@ local function makeSlot(echoKey, data, side, activeSealKey)
     duration = data.duration or 0,
     expirationTime = data.expirationTime or 0,
     isMax = data.stacks >= MAX_STACKS,
-    swapState = computeSwapState(echoKey, data.stacks, activeSealKey),
+    swapState = swapState,
+    returnSealKey = returnSealKey,
     isActiveSeal = (activeSealKey ~= nil and activeSealKey == echoKey),
   }
 end
@@ -161,26 +177,33 @@ end
 -- Advance state using a plain snapshot table:
 --   snapshot = {
 --     secret = bool,
+--     sealSecret = bool,
+--     inCombat = bool,
 --     activeSealKey = string|nil,
 --     echoes = { [key] = { stacks = n, duration = d, expirationTime = exp } }
 --   }
--- Returns: leftSlot, rightSlot, events
+-- Returns: leftSlot, rightSlot, events, status
 function Logic.Step(state, snapshot, sideMap, now)
   local events = {}
   snapshot = snapshot or {}
   now = type(now) == "number" and now or 0
 
   -- If Forever marks auras secret, clear visuals silently without firing fake
-  -- unleash bursts or sounds.
+  -- unleash bursts, missing-seal alerts, or sounds.
   if snapshot.secret then
     state.echoes = {}
     state.sides = { left = nil, right = nil }
     state.activeSealKey = nil
+    state.returnToSealKey = nil
+    state.cashInSealKey = nil
+    state.returnWindowUntil = nil
+    state.missingSeal = false
+    state.crusaderSwap = false
     if not state.wasSecret then
       state.wasSecret = true
       events[#events + 1] = { type = "secret_enter" }
     end
-    return nil, nil, events
+    return nil, nil, events, { missingSeal = false, crusaderSwap = false, returnToSealKey = nil }
   end
 
   if state.wasSecret then
@@ -249,6 +272,7 @@ function Logic.Step(state, snapshot, sideMap, now)
   end
 
   -- Consumes / expiries
+  local unleashedMaxKey = nil
   for key, prev in pairs(prevEchoes) do
     if not checked[key] and prev and prev.stacks > 0 then
       local side = prev.side or sideFor(key, prevSides)
@@ -261,23 +285,76 @@ function Logic.Step(state, snapshot, sideMap, now)
           side = side,
           prev = prev.stacks,
         }
+        if state.cashInSealKey == key then
+          state.returnToSealKey = nil
+          state.cashInSealKey = nil
+          state.returnWindowUntil = nil
+        end
       else
+        local wasMax = prev.stacks >= MAX_STACKS
         events[#events + 1] = {
           type = "unleash",
           echoKey = key,
           side = side,
           prev = prev.stacks,
-          wasMax = prev.stacks >= MAX_STACKS,
+          wasMax = wasMax,
         }
+        if wasMax then
+          unleashedMaxKey = key
+        end
       end
     end
   end
 
+  -- Track 1-swing cash-in -> "swap back to primary seal" reminder lifecycle.
+  if unleashedMaxKey and snapshot.activeSealKey and snapshot.activeSealKey ~= unleashedMaxKey then
+    state.returnToSealKey = unleashedMaxKey
+    state.cashInSealKey = snapshot.activeSealKey
+    state.returnWindowUntil = (now > 0) and (now + 15.0) or nil
+  end
+
+  if state.returnToSealKey then
+    local cashKey = state.cashInSealKey
+    local cashEcho = cashKey and sanitized[cashKey] or nil
+    local windowExpired = (now > 0 and state.returnWindowUntil and now > state.returnWindowUntil)
+    local anotherMax = false
+    for k, d in pairs(sanitized) do
+      if k ~= cashKey and d.stacks >= MAX_STACKS then
+        anotherMax = true
+        break
+      end
+    end
+    if snapshot.activeSealKey ~= cashKey
+      or (cashEcho and cashEcho.stacks >= 2)
+      or windowExpired
+      or anotherMax
+    then
+      state.returnToSealKey = nil
+      state.cashInSealKey = nil
+      state.returnWindowUntil = nil
+    end
+  end
+
+  local missingSeal = (snapshot.inCombat == true)
+    and (snapshot.sealSecret ~= true)
+    and (snapshot.activeSealKey == nil)
+
+  local crusaderSwap = (snapshot.sealSecret ~= true)
+    and (snapshot.activeSealKey == "crusader")
+    and (snapshot.crusaderJudged == true or snapshot.targetHasCrusader == true)
+
   state.echoes = sanitized
   state.sides = newSides
   state.activeSealKey = snapshot.activeSealKey
+  state.missingSeal = missingSeal
+  state.crusaderSwap = crusaderSwap
 
-  local leftSlot = makeSlot(newSides.left, sanitized[newSides.left], "left", snapshot.activeSealKey)
-  local rightSlot = makeSlot(newSides.right, sanitized[newSides.right], "right", snapshot.activeSealKey)
-  return leftSlot, rightSlot, events
+  local leftSlot = makeSlot(newSides.left, sanitized[newSides.left], "left", snapshot.activeSealKey, state, crusaderSwap)
+  local rightSlot = makeSlot(newSides.right, sanitized[newSides.right], "right", snapshot.activeSealKey, state, crusaderSwap)
+  local status = {
+    missingSeal = missingSeal,
+    crusaderSwap = crusaderSwap,
+    returnToSealKey = state.returnToSealKey,
+  }
+  return leftSlot, rightSlot, events, status
 end

@@ -87,6 +87,9 @@ assert(init:find('RegisterUnitEvent("UNIT_AURA", "player")', 1, true), "init sco
 
 -- 5. All media assets exist on disk
 local assets = {
+  "media/arc_seg1.tga",
+  "media/arc_seg2.tga",
+  "media/arc_seg3.tga",
   "media/arc_base.tga",
   "media/arc_runes.tga",
   "media/arc_flare.tga",

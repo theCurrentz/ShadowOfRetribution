@@ -14,7 +14,7 @@ ns.Options = Options
 
 local CHANNELS = { "SFX", "Master", "Ambience", "Dialog" }
 local FRAME_W = 456
-local FRAME_H = 594
+local FRAME_H = 618
 
 local win = nil
 local refreshers = {}
@@ -228,9 +228,20 @@ local function buildWindow(db)
     function(v) activeDB.showUnleashBurst = v end)
 
   y = y - 24
-  makeCheck(f, "Show Countdown Text", 18, y,
+  makeCheck(f, "Countdown Text", 18, y,
     function() return activeDB.showTimer end,
     function(v) activeDB.showTimer = v end)
+  makeCheck(f, "Swap-Back Cue", 164, y,
+    function() return activeDB.showSwapBackCue end,
+    function(v) activeDB.showSwapBackCue = v end)
+  makeCheck(f, "Missing Seal Alert", 302, y,
+    function() return activeDB.showMissingSeal end,
+    function(v) activeDB.showMissingSeal = v end)
+
+  y = y - 24
+  makeCheck(f, "Crusader Applied -> Swap Seal Reminder (Ret & Prot)", 18, y,
+    function() return activeDB.showCrusaderSwap end,
+    function(v) activeDB.showCrusaderSwap = v end)
 
   y = y - 30
   makeSlider(f, "Scale", 18, y, 198, 0.50, 1.80, 0.05, "%.2f",
@@ -361,7 +372,7 @@ local function registerBlizzardCategory()
 
   local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-  desc:SetText("Spell Activation Overlay-style Unsealed Wrath Echo tracker for Retribution Paladins.")
+  desc:SetText("Spell Activation Overlay-style Paladin Unsealed Wrath & Seal tracker.")
 
   local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   openBtn:SetSize(200, 28)

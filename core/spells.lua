@@ -13,8 +13,9 @@ ns.DISPLAY_NAME = "Shadow of Retribution"
 ns.MEDIA_PATH = "Interface\\AddOns\\" .. ns.ADDON_NAME .. "\\media\\"
 ns.SOUND_PATH = ns.MEDIA_PATH .. "sounds\\"
 
--- WoW Forever Retribution 31-point capstone talent.
+-- WoW Forever Retribution 31-point capstone talent & baseline Judgement cast.
 ns.UNSEALED_WRATH_SPELL_ID = 1310735
+ns.JUDGEMENT_SPELL_ID = 20271
 ns.MAX_STACKS = 3
 
 -- Deterministic display priority order when assigning slots.
@@ -54,7 +55,7 @@ ns.ECHOES = {
     shortLabel = "SoR",
     spellIDs = { 1311704 },
     sealName = "Seal of Righteousness",
-    sealSpellIDs = { 21084, 20287, 20288, 20289, 20290, 20291, 20292, 20293, 25742, 27155 },
+    sealSpellIDs = { 21084, 20154, 20287, 20288, 20289, 20290, 20291, 20292, 20293, 25742, 27155 },
     defaultSide = "right",
     priority = 95,
     soundProfile = "righteousness",
@@ -135,6 +136,8 @@ ns.ECHOES = {
     spellIDs = {},
     sealName = "Seal of the Crusader",
     sealSpellIDs = { 21082, 20162, 20305, 20306, 20307, 20308 },
+    judgementDebuffName = "Judgement of the Crusader",
+    judgementDebuffIDs = { 21183, 20188, 20300, 20301, 20302, 20303, 27159 },
     defaultSide = "left",
     priority = 60,
     soundProfile = "command",
@@ -157,6 +160,9 @@ ns.DEFAULTS = {
   showPips = true,
   showTimer = false,    -- Pure SAO default; optional numeric countdown.
   showSwapCue = true,   -- Pulse/tint shift when 3 stacks ready to swap or unleash.
+  showSwapBackCue = true, -- Reminder after 1-swing cash-in to swap back to primary seal.
+  showMissingSeal = true, -- In-combat warning when no Paladin Seal buff is active.
+  showCrusaderSwap = true, -- Reminder for Ret & Prot to swap seals once Crusader is judged.
   showUnleashBurst = true,
   showOutsideCombat = true,
   paladinOnly = true,

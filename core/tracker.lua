@@ -96,18 +96,39 @@ local function queryBySpellID(spellID)
   return extractAuraData(aura)
 end
 
-local function queryBySpellName(spellName)
+local function queryUnitAuraByName(unit, spellName, filter)
   if type(spellName) ~= "string" or spellName == "" then
     return nil, false
   end
   if not C_UnitAuras or type(C_UnitAuras.GetAuraDataBySpellName) ~= "function" then
     return nil, false
   end
-  local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", spellName, "HELPFUL")
+  local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, spellName, filter)
   if not ok then
     return nil, false
   end
   return extractAuraData(aura)
+end
+
+local function queryBySpellName(spellName)
+  return queryUnitAuraByName("player", spellName, "HELPFUL")
+end
+
+local function targetHasCrusaderJudgement()
+  local meta = ns.ECHOES and ns.ECHOES.crusader
+  local debuffName = (meta and meta.judgementDebuffName) or "Judgement of the Crusader"
+  local data, secret = queryUnitAuraByName("target", debuffName, "HARMFUL")
+  if secret then
+    return false
+  end
+  if data then
+    return true
+  end
+  local altData, altSecret = queryUnitAuraByName("target", "Judgment of the Crusader", "HARMFUL")
+  if altSecret then
+    return false
+  end
+  return altData ~= nil
 end
 
 local function findEcho(key, db)
@@ -168,6 +189,7 @@ function Tracker.ReadSnapshot(db)
   if aurasAreSecret() then
     return {
       secret = true,
+      sealSecret = true,
       echoes = {},
       activeSealKey = nil,
     }
@@ -181,6 +203,7 @@ function Tracker.ReadSnapshot(db)
     if secret then
       return {
         secret = true,
+        sealSecret = true,
         echoes = {},
         activeSealKey = nil,
       }
@@ -195,11 +218,84 @@ function Tracker.ReadSnapshot(db)
     activeSealKey = nil
   end
 
+  local targetHasCrusader = false
+  if activeSealKey == "crusader" then
+    targetHasCrusader = targetHasCrusaderJudgement()
+  end
+
   return {
     secret = false,
+    sealSecret = sealSecret == true,
     echoes = echoes,
     activeSealKey = activeSealKey,
+    targetHasCrusader = targetHasCrusader,
   }
+end
+
+local function resolveSpellName(spellID)
+  if not C_Spell or type(C_Spell.GetSpellInfo) ~= "function" then
+    return nil
+  end
+  local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
+  if not ok or info == nil or isSecretTable(info) or isSecretValue(info) or type(info) ~= "table" then
+    return nil
+  end
+  return plainString(info.name)
+end
+
+function Tracker.IsJudgementSpell(rawSpellID)
+  local sid = plainNumber(rawSpellID)
+  if not sid then
+    return false
+  end
+  if sid == (ns.JUDGEMENT_SPELL_ID or 20271) then
+    return true
+  end
+  local name = resolveSpellName(sid)
+  return name == "Judgement" or name == "Judgment"
+end
+
+function Tracker.IsCrusaderSealSpell(rawSpellID)
+  local sid = plainNumber(rawSpellID)
+  if not sid then
+    return false
+  end
+  local meta = ns.ECHOES and ns.ECHOES.crusader
+  if meta and meta.sealSpellIDs then
+    for i = 1, #meta.sealSpellIDs do
+      if meta.sealSpellIDs[i] == sid then
+        return true
+      end
+    end
+  end
+  local name = resolveSpellName(sid)
+  return name == "Seal of the Crusader"
+end
+
+function Tracker.IsCrusaderActive(db)
+  if aurasAreSecret() then
+    return false
+  end
+  local meta = ns.ECHOES and ns.ECHOES.crusader
+  if not meta then
+    return false
+  end
+  if meta.sealSpellIDs then
+    for i = 1, #meta.sealSpellIDs do
+      local data, secret = queryBySpellID(meta.sealSpellIDs[i])
+      if secret then
+        return false
+      end
+      if data then
+        return true
+      end
+    end
+  end
+  local data, secret = queryBySpellName(meta.sealName)
+  if secret then
+    return false
+  end
+  return data ~= nil
 end
 
 function Tracker.HasUnsealedWrath()
@@ -217,12 +313,20 @@ function Tracker.RequestSpellMetadata()
     return
   end
   pcall(C_Spell.RequestLoadSpellData, ns.UNSEALED_WRATH_SPELL_ID)
+  pcall(C_Spell.RequestLoadSpellData, ns.JUDGEMENT_SPELL_ID or 20271)
   local order = ns.ECHO_ORDER or {}
   for i = 1, #order do
     local meta = ns.ECHOES[order[i]]
-    if meta and meta.spellIDs then
-      for j = 1, #meta.spellIDs do
-        pcall(C_Spell.RequestLoadSpellData, meta.spellIDs[j])
+    if meta then
+      if meta.spellIDs then
+        for j = 1, #meta.spellIDs do
+          pcall(C_Spell.RequestLoadSpellData, meta.spellIDs[j])
+        end
+      end
+      if meta.sealSpellIDs then
+        for j = 1, #meta.sealSpellIDs do
+          pcall(C_Spell.RequestLoadSpellData, meta.sealSpellIDs[j])
+        end
       end
     end
   end
@@ -238,6 +342,8 @@ function Tracker.Probe(db, emit)
   printFn(string.format("Build: %s (%s) TOC=%s Date=%s", tostring(version), tostring(build), tostring(toc), tostring(dateStr)))
   printFn("ShouldAurasBeSecret(): " .. tostring(aurasAreSecret()))
   printFn("HasUnsealedWrath(1310735): " .. tostring(Tracker.HasUnsealedWrath()))
+  local activeSealKey, sealSecret = findActiveSeal(db)
+  printFn("ActiveSeal: " .. (sealSecret and "SECRET" or tostring(activeSealKey)) .. " | TargetCrusaderDebuff: " .. tostring(not aurasAreSecret() and targetHasCrusaderJudgement()))
   printFn("C_UnitAuras.GetPlayerAuraBySpellID: " .. tostring(C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function"))
   printFn("C_UnitAuras.GetAuraDataBySpellName: " .. tostring(C_UnitAuras and type(C_UnitAuras.GetAuraDataBySpellName) == "function"))
 

@@ -193,4 +193,187 @@ end
 local secretFieldSnap = Tracker.ReadSnapshot(ns.DEFAULTS)
 assert(secretFieldSnap.secret == true, "secret applications field triggers secret=true")
 
+-- 16. Swap-back reminder cues returning to primary seal after 1-swing cash-in
+st = Logic.NewState()
+Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "command",
+  echoes = { command = { stacks = 3, duration = 15, expirationTime = 30 } },
+}, sideMap, 10)
+-- Cash-in swing in Seal of Righteousness consumes 3 Command and stores 1 Righteousness
+left, right = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "righteousness",
+  echoes = { righteousness = { stacks = 1, duration = 15, expirationTime = 31 } },
+}, sideMap, 11)
+assert(left == nil, "command consumed on cash-in swing")
+assert(right and right.swapState == "swap_back" and right.returnSealKey == "command",
+  "1-stack Righteousness after unleashing 3 Command cues swap_back to command")
+
+-- Swapping back to Seal of Command clears the swap_back reminder immediately
+left, right = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "command",
+  echoes = { righteousness = { stacks = 1, duration = 15, expirationTime = 31 } },
+}, sideMap, 11.5)
+assert(right and right.swapState == "none" and right.returnSealKey == nil,
+  "returning to Seal of Command clears swap_back reminder")
+
+-- 17. Split UNIT_AURA ticks (remove 3 Command first, add 1 Righteousness next) still trigger swap_back
+st = Logic.NewState()
+Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "righteousness",
+  echoes = { command = { stacks = 3, duration = 15, expirationTime = 40 } },
+}, sideMap, 20)
+-- Tick A: Command removed before Righteousness aura appears
+Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "righteousness",
+  echoes = {},
+}, sideMap, 20.02)
+-- Tick B: Righteousness 1 stack lands while still in Righteousness
+left, right = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "righteousness",
+  echoes = { righteousness = { stacks = 1, duration = 15, expirationTime = 35 } },
+}, sideMap, 20.04)
+assert(right and right.swapState == "swap_back" and right.returnSealKey == "command",
+  "split UNIT_AURA ticks preserve swap_back cue")
+-- Staying in Righteousness to 2 stacks clears swap_back
+left, right = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "righteousness",
+  echoes = { righteousness = { stacks = 2, duration = 15, expirationTime = 37 } },
+}, sideMap, 23)
+assert(right and right.swapState == "none", "continuing to 2 stacks clears swap_back")
+
+-- 18. Symmetric fast-weapon weave (3 Righteousness -> 1 Command) cues swap_back to righteousness
+st = Logic.NewState()
+Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "righteousness",
+  echoes = { righteousness = { stacks = 3, duration = 15, expirationTime = 50 } },
+}, sideMap, 30)
+left, right = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "command",
+  echoes = { command = { stacks = 1, duration = 15, expirationTime = 51 } },
+}, sideMap, 31)
+assert(left and left.swapState == "swap_back" and left.returnSealKey == "righteousness",
+  "fast-weapon weave cues swap_back to righteousness on left slot")
+
+-- 19. Missing Seal in combat detection (and secret-safety suppression)
+st = Logic.NewState()
+local _, _, _, statusOut = Logic.Step(st, {
+  secret = false,
+  inCombat = false,
+  activeSealKey = nil,
+  echoes = {},
+}, sideMap, 40)
+assert(statusOut.missingSeal == false, "no missing-seal warning out of combat")
+
+local _, _, _, statusMissing = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = nil,
+  echoes = {},
+}, sideMap, 41)
+assert(statusMissing.missingSeal == true, "warns when in combat with no active seal")
+
+local _, _, _, statusSealed = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "command",
+  echoes = {},
+}, sideMap, 42)
+assert(statusSealed.missingSeal == false, "clears missing-seal warning once a seal is active")
+
+local _, _, _, statusSealSecret = Logic.Step(st, {
+  secret = false,
+  sealSecret = true,
+  inCombat = true,
+  activeSealKey = nil,
+  echoes = {},
+}, sideMap, 43)
+assert(statusSealSecret.missingSeal == false, "never false-alarms missing seal when seal auras are secret")
+
+-- 20. Seal of the Crusader swap reminder works for Protection & Retribution (zero Echoes required)
+st = Logic.NewState()
+-- Pre-Judgement: putting on Seal of the Crusader does NOT nag before applying Judgement of the Crusader
+local _, _, _, stCrusaderPre = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "crusader",
+  crusaderJudged = false,
+  targetHasCrusader = false,
+  echoes = {},
+}, sideMap, 50)
+assert(stCrusaderPre.crusaderSwap == false, "does not nag Crusader swap before Judgement is applied")
+assert(stCrusaderPre.missingSeal == false, "Seal of the Crusader counts as an active seal")
+
+-- Cast Judgement while in Seal of the Crusader (Protection Paladin: 0 Echo stacks)
+local _, _, _, stCrusaderCast = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "crusader",
+  crusaderJudged = true,
+  targetHasCrusader = false,
+  echoes = {},
+}, sideMap, 51)
+assert(stCrusaderCast.crusaderSwap == true, "cues swap seal once Judgement is cast in Seal of the Crusader")
+
+-- Target already has Judgement of the Crusader debuff (even out of combat / pre-pull or from another Paladin)
+local _, _, _, stCrusaderDebuff = Logic.Step(st, {
+  secret = false,
+  inCombat = false,
+  activeSealKey = "crusader",
+  crusaderJudged = false,
+  targetHasCrusader = true,
+  echoes = {},
+}, sideMap, 52)
+assert(stCrusaderDebuff.crusaderSwap == true, "cues swap seal when target already has Judgement of the Crusader")
+
+-- Swapping to Seal of Fury (Prot) or Seal of Command (Ret) clears crusaderSwap immediately
+local _, _, _, stSwappedFury = Logic.Step(st, {
+  secret = false,
+  inCombat = true,
+  activeSealKey = "fury",
+  crusaderJudged = false,
+  targetHasCrusader = true,
+  echoes = {},
+}, sideMap, 53)
+assert(stSwappedFury.crusaderSwap == false, "swapping to Seal of Fury clears Crusader swap reminder")
+
+-- Tracker spell helpers & target debuff detection
+_G.C_UnitAuras = {
+  GetPlayerAuraBySpellID = function(id)
+    if id == 21082 then
+      return { applications = 0, duration = 30, expirationTime = 130, spellId = 21082, name = "Seal of the Crusader" }
+    end
+    return nil
+  end,
+  GetAuraDataBySpellName = function(unit, name, filter)
+    if unit == "target" and name == "Judgement of the Crusader" and filter == "HARMFUL" then
+      return { applications = 1, duration = 10, expirationTime = 110, spellId = 20303, name = "Judgement of the Crusader" }
+    end
+    return nil
+  end,
+}
+local crusaderSnap = Tracker.ReadSnapshot(ns.DEFAULTS)
+assert(crusaderSnap.activeSealKey == "crusader", "detects active Seal of the Crusader")
+assert(crusaderSnap.targetHasCrusader == true, "detects Judgement of the Crusader on target")
+assert(Tracker.IsJudgementSpell(20271) == true, "recognizes Judgement 20271")
+assert(Tracker.IsCrusaderSealSpell(20308) == true, "recognizes Seal of the Crusader rank spell ID")
+assert(Tracker.IsJudgementSpell({ __secret = true }) == false, "rejects secret spell ID safely")
+
 print("logic_spec OK")

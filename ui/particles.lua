@@ -149,7 +149,8 @@ function Particles.CreatePool(parent, side, width, height)
         self.spawnAccum = 0
         break
       end
-      local along = randRange(-0.82, 0.82)
+      local alongMin = (stacks >= 3) and -0.82 or (stacks == 2 and -0.28 or 0.28)
+      local along = randRange(alongMin, 0.82)
       local x, y, nx, ny = sampleArcPoint(self.side, self.width, self.height, along)
       local jitter = randRange(-10, 10)
       local useSpark = (stacks >= 3 and math.random() < 0.72) or (stacks == 2 and math.random() < 0.45)
@@ -188,7 +189,9 @@ function Particles.CreatePool(parent, side, width, height)
       if not p then
         break
       end
-      local along = randRange(-0.78, 0.78)
+      local alongMin = (stacks >= 3) and -0.78 or (stacks == 2 and -0.28 or 0.28)
+      local alongMax = (stacks >= 3) and 0.78 or (stacks == 2 and 0.28 or 0.82)
+      local along = randRange(alongMin, alongMax)
       local x, y, nx, ny = sampleArcPoint(self.side, self.width, self.height, along)
       local speed = randRange(stacks >= 3 and 36 or 18, stacks >= 3 and 96 or 48)
       local c = (i % 2 == 0) and coreColor or color

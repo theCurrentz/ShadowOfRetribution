@@ -2,7 +2,7 @@
 
 A lightweight, zero-dependency **WoW Forever** (`Interface: 16001`) addon for Retribution Paladins.
 
-Tracks **Unsealed Wrath** (`1310735`) Echo stacks with Spell Activation Overlay-inspired holy crescent arcs, additive rising embers/sparks, Holy Power diamond pips, unleash shockwaves, and custom holy magic sound effects.
+Tracks **Unsealed Wrath** (`1310735`) Echo stacks with 3-stage segmented crescent arcs that ignite into a full Spell Activation Overlay at 3 stacks, additive rising embers/sparks, Holy Power diamond pips, swap-back & missing-seal combat reminders, unleash shockwaves, and custom holy magic sound effects.
 
 - **Left Arc (default):** Echo of Command (`1311703`) — radiant solar gold & amber
 - **Right Arc (default):** Echo of Righteousness (`1311704`) — celestial azure & white-gold

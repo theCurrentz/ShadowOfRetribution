@@ -24,6 +24,10 @@ local TWO_PI = math.pi * 2
 
 local rootFrame = nil
 local guideFrame = nil
+local missingWidget = nil
+local missingSealFlag = false
+local crusaderSwapFlag = false
+local missingDisplayAlpha = 0
 local sides = {}
 local unlocked = false
 local animating = false
@@ -48,9 +52,9 @@ local function echoMeta(key)
   return (key and ns.ECHOES and ns.ECHOES[key]) or ns.ECHOES.command
 end
 
--- Place 3 diamond Holy Power pips along the inner curve of each arc.
+-- Place 3 diamond Holy Power pips along the inner curve of each arc (bottom -> middle -> top).
 local function pipAnchorOffset(side, index)
-  local alongValues = { -0.44, 0.0, 0.44 }
+  local alongValues = { 0.44, 0.0, -0.44 }
   local along = alongValues[index] or 0
   local maxTheta = 0.86
   local theta = along * maxTheta
@@ -72,6 +76,18 @@ local function createSideFrame(side)
   frame:SetClampedToScreen(true)
   frame:EnableMouse(false)
   frame:SetMovable(true)
+
+  -- 3 progressive crescent segments (1=bottom, 2=middle, 3=top) for 3-stack cadence
+  local segs = {}
+  for i = 1, MAX_STACKS do
+    local seg = frame:CreateTexture(nil, "ARTWORK")
+    seg:SetAllPoints(frame)
+    seg:SetTexture(ns.MEDIA_PATH .. "arc_seg" .. i .. ".tga")
+    seg:SetBlendMode("ADD")
+    setMirroredTexCoord(seg, side)
+    seg:SetAlpha(0)
+    segs[i] = seg
+  end
 
   local flare = frame:CreateTexture(nil, "BACKGROUND")
   flare:SetAllPoints(frame)
@@ -131,6 +147,16 @@ local function createSideFrame(side)
   timerText:SetText("")
   timerText:Hide()
 
+  local swapBackText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  swapBackText:SetFont(swapBackText:GetFont(), 13, "OUTLINE")
+  if side == "right" then
+    swapBackText:SetPoint("RIGHT", pips[1], "LEFT", -8, 0)
+  else
+    swapBackText:SetPoint("LEFT", pips[1], "RIGHT", 8, 0)
+  end
+  swapBackText:SetText("")
+  swapBackText:Hide()
+
   -- Unlock-mode drag visual
   local dragBox = frame:CreateTexture(nil, "BACKGROUND", nil, -1)
   dragBox:SetAllPoints(frame)
@@ -172,6 +198,7 @@ local function createSideFrame(side)
   return {
     side = side,
     frame = frame,
+    segs = segs,
     flare = flare,
     base = base,
     runes = runes,
@@ -179,6 +206,9 @@ local function createSideFrame(side)
     pips = pips,
     pipBgs = pipBgs,
     timerText = timerText,
+    swapBackText = swapBackText,
+    lastSwapBackKey = nil,
+    lastSwapBackDir = nil,
     dragBox = dragBox,
     dragLabel = dragLabel,
     particles = pool,
@@ -189,10 +219,66 @@ local function createSideFrame(side)
     targetAlpha = 0,
     gainFlash = 0,
     pipPop = { 0, 0, 0 },
+    segPop = { 0, 0, 0 },
     unleashAge = -1,
     unleashDur = 0.52,
     unleashWasMax = false,
     unleashColor = { 1, 0.8, 0.25 },
+  }
+end
+
+local function createMissingWidget()
+  local f = CreateFrame("Frame", "ShadowOfRetribution_MissingSeal", rootFrame)
+  f:SetSize(160, 56)
+  f:SetFrameStrata("MEDIUM")
+  f:EnableMouse(false)
+
+  local halo = f:CreateTexture(nil, "BACKGROUND")
+  halo:SetTexture(ns.MEDIA_PATH .. "halo_burst.tga")
+  halo:SetBlendMode("ADD")
+  halo:SetSize(76, 76)
+  halo:SetPoint("CENTER", f, "CENTER", 0, 8)
+  halo:SetVertexColor(1.00, 0.32, 0.14)
+  halo:SetAlpha(0)
+
+  local socket = f:CreateTexture(nil, "BORDER")
+  socket:SetTexture(ns.MEDIA_PATH .. "pip_diamond_bg.tga")
+  socket:SetSize(30, 30)
+  socket:SetPoint("CENTER", f, "CENTER", 0, 8)
+  socket:SetVertexColor(1.00, 0.56, 0.30)
+  socket:SetAlpha(0)
+
+  local gem = f:CreateTexture(nil, "OVERLAY")
+  gem:SetTexture(ns.MEDIA_PATH .. "pip_diamond.tga")
+  gem:SetBlendMode("ADD")
+  gem:SetSize(22, 22)
+  gem:SetPoint("CENTER", f, "CENTER", 0, 8)
+  gem:SetVertexColor(1.00, 0.30, 0.14)
+  gem:SetAlpha(0)
+
+  local label = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  label:SetFont(label:GetFont(), 13, "OUTLINE")
+  label:SetPoint("TOP", socket, "BOTTOM", 0, -2)
+  label:SetTextColor(1.00, 0.78, 0.36)
+  label:SetText("NO SEAL")
+  label:SetAlpha(0)
+
+  local subLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  subLabel:SetFont(subLabel:GetFont(), 10, "OUTLINE")
+  subLabel:SetPoint("TOP", label, "BOTTOM", 0, -1)
+  subLabel:SetTextColor(1.00, 0.72, 0.58)
+  subLabel:SetText("")
+  subLabel:SetAlpha(0)
+
+  f:Hide()
+  return {
+    frame = f,
+    halo = halo,
+    socket = socket,
+    gem = gem,
+    label = label,
+    subLabel = subLabel,
+    mode = "missing",
   }
 end
 
@@ -213,6 +299,9 @@ end
 
 local function stopDriverIfIdle()
   if not animating or unlocked then
+    return
+  end
+  if missingSealFlag or crusaderSwapFlag or missingDisplayAlpha > 0.008 then
     return
   end
   for _, name in ipairs({ "left", "right" }) do
@@ -257,9 +346,9 @@ local function updateSideVisual(s, dt, cfg)
   elseif stacks <= 0 then
     s.targetAlpha = 0
   elseif stacks == 1 then
-    s.targetAlpha = 0.48
+    s.targetAlpha = 0.82
   elseif stacks == 2 then
-    s.targetAlpha = 0.78
+    s.targetAlpha = 0.92
   else
     s.targetAlpha = 1.0
   end
@@ -280,9 +369,13 @@ local function updateSideVisual(s, dt, cfg)
   local phaseOffset = (s.side == "right") and 1.1 or 0
   local breathe = 0.5 + 0.5 * math.sin(animClock * (isMax and 6.2 or 2.6) + phaseOffset)
   local runePulse = 0.5 + 0.5 * math.sin(animClock * (isMax and 4.4 or 1.9) + phaseOffset + 1.5)
-  local swapHeartbeat = (isMax and cfg.showSwapCue) and (0.5 + 0.5 * math.sin(animClock * 9.5)) or 0
+  local swapHeartbeat = ((isMax or swapState == "swap_seal") and cfg.showSwapCue) and (0.5 + 0.5 * math.sin(animClock * 9.5)) or 0
+  local isSwapBack = (swapState == "swap_back") and (cfg.showSwapBackCue ~= false) and (slot and slot.returnSealKey ~= nil)
+  local swapBackPulse = isSwapBack and (0.5 + 0.5 * math.sin(animClock * 10.5)) or 0
+  local returnMeta = isSwapBack and echoMeta(slot.returnSealKey) or nil
 
-  -- Shift tint subtly toward incandescent accent/white when 3-stack ready
+  -- Shift tint subtly toward incandescent accent/white when 3-stack ready,
+  -- or cross-tint toward primary seal color on 1-stack cash-in swap-back cue.
   local baseR, baseG, baseB = baseCol[1], baseCol[2], baseCol[3]
   local coreR, coreG, coreB = coreCol[1], coreCol[2], coreCol[3]
   if swapState == "swap_seal" and cfg.showSwapCue then
@@ -295,39 +388,85 @@ local function updateSideVisual(s, dt, cfg)
     baseR = baseR + (1 - baseR) * mix
     baseG = baseG + (1 - baseG) * mix
     baseB = baseB + (1 - baseB) * mix
+  elseif isSwapBack and returnMeta then
+    local rc = returnMeta.color
+    local mix = 0.28 + 0.52 * swapBackPulse
+    baseR = baseR + (rc[1] - baseR) * mix
+    baseG = baseG + (rc[2] - baseG) * mix
+    baseB = baseB + (rc[3] - baseB) * mix
   end
 
   local vis = s.displayAlpha * globalAlpha
   if vis > 0.005 then
-    -- Base crescent spine
-    local baseA = clamp(vis * (0.68 + 0.22 * breathe + 0.38 * s.gainFlash) * glowMult, 0, 1)
-    s.base:SetVertexColor(coreR, coreG, coreB)
-    s.base:SetAlpha(baseA)
-    s.base:Show()
+    -- Progressive 3-segment stack tracker (1/3 -> 2/3 -> 3/3)
+    for i = 1, MAX_STACKS do
+      if s.segPop[i] > 0 then
+        s.segPop[i] = math.max(0, s.segPop[i] - dt * 3.4)
+      end
+      local seg = s.segs[i]
+      local lit = (i <= stacks) or (unlocked and stacks == 0)
+      if lit then
+        local sbZoom = (isSwapBack and i == 1) and (0.028 * swapBackPulse) or 0
+        local segZoom = 1.0 + 0.04 * s.segPop[i] + (isMax and (0.014 * breathe) or 0) + sbZoom
+        seg:SetSize(ARC_W * segZoom, ARC_H * segZoom)
+        seg:ClearAllPoints()
+        seg:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
+        if isMax then
+          seg:SetVertexColor(coreR, coreG, coreB)
+        else
+          seg:SetVertexColor(baseR, baseG, baseB)
+        end
+        local sbAlpha = (isSwapBack and i == 1) and (0.20 * swapBackPulse) or 0
+        local segA = clamp(vis * (0.76 + 0.16 * breathe + 0.35 * s.segPop[i] + sbAlpha) * glowMult, 0, 1)
+        seg:SetAlpha(segA)
+        seg:Show()
+      elseif stacks > 0 then
+        -- Faint unlit segment socket so 1/3 and 2/3 read clearly as a 3-stack cadence
+        seg:SetSize(ARC_W, ARC_H)
+        seg:ClearAllPoints()
+        seg:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
+        seg:SetVertexColor(baseR * 0.45, baseG * 0.45, baseB * 0.45)
+        seg:SetAlpha(clamp(vis * 0.14, 0, 1))
+        seg:Show()
+      else
+        seg:SetAlpha(0)
+      end
+    end
 
-    -- Ornate sacred filigree layer
-    local runeScale = (stacks >= 2 or unlocked) and 1 or 0.45
-    local runeA = clamp(vis * runeScale * (0.36 + 0.42 * runePulse + 0.40 * s.gainFlash + (isMax and 0.25 or 0)) * glowMult, 0, 1)
-    s.runes:SetVertexColor(baseR, baseG, baseB)
-    s.runes:SetAlpha(runeA)
-    s.runes:Show()
+    -- Full Spell Activation Overlay lightup ignites at 3 stacks (or faint preview when unlocked)
+    if isMax or unlocked then
+      local saoMult = isMax and 1.0 or 0.35
+      local baseA = clamp(vis * saoMult * (0.68 + 0.22 * breathe + 0.38 * s.gainFlash) * glowMult, 0, 1)
+      s.base:SetVertexColor(coreR, coreG, coreB)
+      s.base:SetAlpha(baseA)
+      s.base:Show()
 
-    -- Blazing aura flare layer (gentle at 1, rich at 2, roaring at 3)
-    local flareScale = isMax and 1.0 or (stacks == 2 and 0.62 or (stacks == 1 and 0.24 or 0.28))
-    local flareA = clamp(vis * flareScale * (0.45 + 0.35 * breathe + 0.45 * s.gainFlash + 0.22 * swapHeartbeat) * glowMult, 0, 1)
-    s.flare:SetVertexColor(baseR, baseG, baseB)
-    s.flare:SetAlpha(flareA)
-    s.flare:Show()
+      local runeA = clamp(vis * saoMult * (0.52 + 0.38 * runePulse + 0.40 * s.gainFlash) * glowMult, 0, 1)
+      s.runes:SetVertexColor(baseR, baseG, baseB)
+      s.runes:SetAlpha(runeA)
+      s.runes:Show()
 
-    -- Subtle breathing scale kick on arc when gaining stacks or max pulsing
-    local arcZoom = 1.0 + 0.045 * s.gainFlash + (isMax and (0.014 * breathe) or 0)
-    s.base:SetSize(ARC_W * arcZoom, ARC_H * arcZoom)
-    s.base:ClearAllPoints()
-    s.base:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
-    s.flare:SetSize(ARC_W * (arcZoom + 0.03 * swapHeartbeat), ARC_H * (arcZoom + 0.02 * swapHeartbeat))
-    s.flare:ClearAllPoints()
-    s.flare:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
+      local flareA = clamp(vis * saoMult * (0.55 + 0.35 * breathe + 0.45 * s.gainFlash + 0.24 * swapHeartbeat) * glowMult, 0, 1)
+      s.flare:SetVertexColor(baseR, baseG, baseB)
+      s.flare:SetAlpha(flareA)
+      s.flare:Show()
+
+      local arcZoom = 1.0 + 0.045 * s.gainFlash + (isMax and (0.014 * breathe) or 0)
+      s.base:SetSize(ARC_W * arcZoom, ARC_H * arcZoom)
+      s.base:ClearAllPoints()
+      s.base:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
+      s.flare:SetSize(ARC_W * (arcZoom + 0.03 * swapHeartbeat), ARC_H * (arcZoom + 0.02 * swapHeartbeat))
+      s.flare:ClearAllPoints()
+      s.flare:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
+    else
+      s.base:SetAlpha(0)
+      s.runes:SetAlpha(0)
+      s.flare:SetAlpha(0)
+    end
   else
+    for i = 1, MAX_STACKS do
+      s.segs[i]:SetAlpha(0)
+    end
     s.base:SetAlpha(0)
     s.runes:SetAlpha(0)
     s.flare:SetAlpha(0)
@@ -346,11 +485,21 @@ local function updateSideVisual(s, dt, cfg)
       bg:SetAlpha(clamp(vis * (filled and 0.55 or 0.40), 0, 1))
       bg:Show()
       if filled then
-        local popScale = 1.0 + 0.48 * s.pipPop[i] + (isMax and 0.10 * breathe or 0)
+        local sbPop = (isSwapBack and i == 1) and (0.20 * swapBackPulse) or 0
+        local popScale = 1.0 + 0.48 * s.pipPop[i] + (isMax and 0.10 * breathe or 0) + sbPop
         gem:SetSize(PIP_SIZE * popScale, PIP_SIZE * popScale)
-        local gr = pipCol[1] + (1 - pipCol[1]) * (isMax and 0.35 * swapHeartbeat or 0)
-        local gg = pipCol[2] + (1 - pipCol[2]) * (isMax and 0.35 * swapHeartbeat or 0)
-        local gb = pipCol[3] + (1 - pipCol[3]) * (isMax and 0.35 * swapHeartbeat or 0)
+        local gr, gg, gb
+        if isSwapBack and i == 1 and returnMeta then
+          local rpc = returnMeta.pipColor
+          local mix = 0.35 + 0.55 * swapBackPulse
+          gr = pipCol[1] + (rpc[1] - pipCol[1]) * mix
+          gg = pipCol[2] + (rpc[2] - pipCol[2]) * mix
+          gb = pipCol[3] + (rpc[3] - pipCol[3]) * mix
+        else
+          gr = pipCol[1] + (1 - pipCol[1]) * (isMax and 0.35 * swapHeartbeat or 0)
+          gg = pipCol[2] + (1 - pipCol[2]) * (isMax and 0.35 * swapHeartbeat or 0)
+          gb = pipCol[3] + (1 - pipCol[3]) * (isMax and 0.35 * swapHeartbeat or 0)
+        end
         gem:SetVertexColor(gr, gg, gb)
         gem:SetAlpha(clamp(vis * (0.85 + 0.15 * breathe), 0, 1))
         gem:Show()
@@ -361,6 +510,28 @@ local function updateSideVisual(s, dt, cfg)
       bg:SetAlpha(0)
       gem:SetAlpha(0)
     end
+  end
+
+  -- Swap-back directional prompt next to the 1st lit pip after a 1-swing cash-in
+  if isSwapBack and returnMeta and vis > 0.02 then
+    local rKey = slot.returnSealKey
+    local rSide = (cfg.sideMap and cfg.sideMap[rKey]) or returnMeta.defaultSide or "left"
+    if s.lastSwapBackKey ~= rKey or s.lastSwapBackDir ~= rSide then
+      s.lastSwapBackKey = rKey
+      s.lastSwapBackDir = rSide
+      local shortName = (returnMeta.sealName or returnMeta.name or rKey):gsub("^Seal of the ", ""):gsub("^Seal of ", "")
+      if rSide == "left" then
+        s.swapBackText:SetText("<< " .. shortName)
+      else
+        s.swapBackText:SetText(shortName .. " >>")
+      end
+    end
+    local rpc = returnMeta.pipColor
+    s.swapBackText:SetTextColor(rpc[1], rpc[2], rpc[3])
+    s.swapBackText:SetAlpha(clamp(vis * (0.68 + 0.32 * swapBackPulse), 0, 1))
+    s.swapBackText:Show()
+  else
+    s.swapBackText:Hide()
   end
 
   -- Optional subtle numeric countdown (only when non-secret plain expirationTime present)
@@ -405,10 +576,77 @@ local function updateSideVisual(s, dt, cfg)
   s.particles:Update(dt)
 end
 
+local function applyAlertMode(mode)
+  if not missingWidget or missingWidget.mode == mode then
+    return
+  end
+  missingWidget.mode = mode
+  if mode == "crusader" then
+    missingWidget.halo:SetVertexColor(1.00, 0.56, 0.48)
+    missingWidget.socket:SetVertexColor(1.00, 0.78, 0.44)
+    missingWidget.gem:SetVertexColor(1.00, 0.74, 0.26)
+    missingWidget.label:SetTextColor(1.00, 0.88, 0.46)
+    missingWidget.label:SetText("SWAP SEAL")
+    missingWidget.subLabel:SetTextColor(1.00, 0.72, 0.58)
+    missingWidget.subLabel:SetText("Crusader Applied")
+  else
+    missingWidget.halo:SetVertexColor(1.00, 0.32, 0.14)
+    missingWidget.socket:SetVertexColor(1.00, 0.56, 0.30)
+    missingWidget.gem:SetVertexColor(1.00, 0.30, 0.14)
+    missingWidget.label:SetTextColor(1.00, 0.78, 0.36)
+    missingWidget.label:SetText("NO SEAL")
+    missingWidget.subLabel:SetText("")
+  end
+end
+
+local function updateMissingVisual(dt, cfg)
+  if not missingWidget then
+    return
+  end
+  local wantCrusader = (crusaderSwapFlag and cfg.showCrusaderSwap ~= false)
+  local wantMissing = (missingSealFlag and cfg.showMissingSeal ~= false)
+  if wantCrusader then
+    applyAlertMode("crusader")
+  elseif wantMissing or unlocked then
+    applyAlertMode("missing")
+  end
+
+  local wantShow = wantCrusader or wantMissing
+  local target = wantShow and 1.0 or (unlocked and 0.40 or 0.0)
+  local speed = (target > missingDisplayAlpha) and 10.5 or 7.0
+  missingDisplayAlpha = missingDisplayAlpha + (target - missingDisplayAlpha) * math.min(1, dt * speed)
+  if math.abs(target - missingDisplayAlpha) < 0.004 then
+    missingDisplayAlpha = target
+  end
+
+  local vis = missingDisplayAlpha * (cfg.alpha or 0.95)
+  if vis > 0.006 then
+    local rate = (missingWidget.mode == "crusader") and 9.2 or 7.5
+    local pulse = 0.5 + 0.5 * math.sin(animClock * rate)
+    local haloSz = 70 + 20 * pulse
+    missingWidget.halo:SetSize(haloSz, haloSz)
+    missingWidget.halo:SetAlpha(clamp(vis * (0.40 + 0.36 * pulse), 0, 1))
+    missingWidget.socket:SetAlpha(clamp(vis * 0.85, 0, 1))
+    local gemSz = 20 + 6 * pulse
+    missingWidget.gem:SetSize(gemSz, gemSz)
+    missingWidget.gem:SetAlpha(clamp(vis * (0.62 + 0.36 * pulse), 0, 1))
+    missingWidget.label:SetAlpha(clamp(vis * (0.78 + 0.22 * pulse), 0, 1))
+    if missingWidget.mode == "crusader" then
+      missingWidget.subLabel:SetAlpha(clamp(vis * (0.70 + 0.25 * pulse), 0, 1))
+    else
+      missingWidget.subLabel:SetAlpha(0)
+    end
+    missingWidget.frame:Show()
+  else
+    missingWidget.frame:Hide()
+  end
+end
+
 function Overlay._Tick(dt)
   local cfg = currentDB or ns.DEFAULTS
   updateSideVisual(sides.left, dt, cfg)
   updateSideVisual(sides.right, dt, cfg)
+  updateMissingVisual(dt, cfg)
   stopDriverIfIdle()
 end
 
@@ -428,6 +666,11 @@ function Overlay.ApplyLayout(db)
 
   sides.right.frame:ClearAllPoints()
   sides.right.frame:SetPoint("CENTER", rootFrame, "CENTER", spacing, offsetY)
+
+  if missingWidget then
+    missingWidget.frame:ClearAllPoints()
+    missingWidget.frame:SetPoint("CENTER", rootFrame, "CENTER", 0, offsetY - 134)
+  end
 end
 
 function Overlay.Init(db)
@@ -460,16 +703,19 @@ function Overlay.Init(db)
 
   sides.left = createSideFrame("left")
   sides.right = createSideFrame("right")
+  missingWidget = createMissingWidget()
   Overlay.ApplyLayout(currentDB)
 end
 
-function Overlay.Update(leftSlot, rightSlot, db)
+function Overlay.Update(leftSlot, rightSlot, db, status)
   if not rootFrame then
     return
   end
   currentDB = db or currentDB or ns.DEFAULTS
   sides.left.slot = leftSlot
   sides.right.slot = rightSlot
+  missingSealFlag = (status ~= nil and status.missingSeal == true)
+  crusaderSwapFlag = (status ~= nil and status.crusaderSwap == true)
   if leftSlot and leftSlot.key then
     sides.left.lastEchoKey = leftSlot.key
   end
@@ -487,6 +733,7 @@ function Overlay.OnStackGain(side, echoKey, stacks, isMax, db)
   s.gainFlash = isMax and 1.0 or (stacks == 2 and 0.65 or 0.45)
   if stacks >= 1 and stacks <= MAX_STACKS then
     s.pipPop[stacks] = 1.0
+    s.segPop[stacks] = 1.0
   end
   local meta = echoMeta(echoKey)
   s.particles:EmitGainBurst(stacks, currentDB.particleDensity or 1.0, meta.color, meta.coreColor)

@@ -17,6 +17,7 @@ local isPaladin = false
 local previewTimer = nil
 local previewStep = 0
 local inCombat = false
+local crusaderJudged = false
 
 function ns.Print(msg)
   local prefix = "|cffffc94dShadow of Retribution:|r "
@@ -85,11 +86,16 @@ function ns.RefreshNow()
     return
   end
   local snapshot = ns.Tracker.ReadSnapshot(cfg)
+  if not snapshot.secret and not snapshot.sealSecret and snapshot.activeSealKey ~= "crusader" then
+    crusaderJudged = false
+  end
+  snapshot.inCombat = inCombat
+  snapshot.crusaderJudged = crusaderJudged
   local now = (type(GetTime) == "function") and GetTime() or 0
-  local leftSlot, rightSlot, events = ns.Logic.Step(state, snapshot, cfg.sideMap, now)
+  local leftSlot, rightSlot, events, status = ns.Logic.Step(state, snapshot, cfg.sideMap, now)
   handleEvents(events, cfg)
   if ns.Overlay then
-    ns.Overlay.Update(leftSlot, rightSlot, cfg)
+    ns.Overlay.Update(leftSlot, rightSlot, cfg, status)
   end
 end
 
@@ -117,15 +123,17 @@ function ns.StartPreview()
   local previewState = ns.Logic.NewState()
   local now = (type(GetTime) == "function") and GetTime() or 100
   local steps = {
-    { t = 0.0, label = "Stack 1 (Command)", left = 1, right = 0, seal = "command" },
-    { t = 0.9, label = "Stack 2 (Command)", left = 2, right = 0, seal = "command" },
-    { t = 1.8, label = "Stack 3 — SWAP SEAL!", left = 3, right = 0, seal = "command" },
-    { t = 3.0, label = "Swapped to Righteousness — UNLEASH!", left = 3, right = 1, seal = "righteousness" },
-    { t = 3.8, label = "Command UNLEASHED! + Right 2", left = 0, right = 2, seal = "righteousness" },
-    { t = 4.8, label = "Right 3 — SWAP SEAL!", left = 0, right = 3, seal = "righteousness" },
-    { t = 5.9, label = "Both sides blazing!", left = 3, right = 3, seal = "command" },
-    { t = 7.4, label = "Full unleash!", left = 0, right = 0, seal = "command" },
-    { t = 8.4, label = "Done", stop = true },
+    { t = 0.0, label = "In combat without a Seal — NO SEAL alert", left = 0, right = 0, seal = nil, combat = true },
+    { t = 1.1, label = "Judged Seal of the Crusader — SWAP SEAL cue!", left = 0, right = 0, seal = "crusader", crusaderJudged = true, combat = true },
+    { t = 2.3, label = "Swapped to Command + Stack 1", left = 1, right = 0, seal = "command", combat = true },
+    { t = 3.1, label = "Stack 2 (Command)", left = 2, right = 0, seal = "command", combat = true },
+    { t = 3.9, label = "Stack 3 — SWAP SEAL!", left = 3, right = 0, seal = "command", combat = true },
+    { t = 5.0, label = "Swapped to Righteousness — UNLEASH!", left = 3, right = 0, seal = "righteousness", combat = true },
+    { t = 5.8, label = "Command UNLEASHED! + Right 1 (<< Command swap-back cue)", left = 0, right = 1, seal = "righteousness", combat = true },
+    { t = 7.0, label = "Swapped back to Command (cue cleared)", left = 0, right = 1, seal = "command", combat = true },
+    { t = 7.9, label = "Both sides blazing!", left = 3, right = 3, seal = "command", combat = true },
+    { t = 9.1, label = "Full unleash!", left = 0, right = 0, seal = "command", combat = false },
+    { t = 10.0, label = "Done", stop = true },
   }
 
   local elapsed = 0
@@ -152,14 +160,16 @@ function ns.StartPreview()
       if entry.right > 0 then
         echoes.righteousness = { stacks = entry.right, duration = 15, expirationTime = curNow + 15 }
       end
-      local leftSlot, rightSlot, events = ns.Logic.Step(previewState, {
+      local leftSlot, rightSlot, events, status = ns.Logic.Step(previewState, {
         secret = false,
+        inCombat = entry.combat == true,
+        crusaderJudged = entry.crusaderJudged == true,
         activeSealKey = entry.seal,
         echoes = echoes,
       }, cfg.sideMap, curNow)
       handleEvents(events, cfg)
       if ns.Overlay then
-        ns.Overlay.Update(leftSlot, rightSlot, cfg)
+        ns.Overlay.Update(leftSlot, rightSlot, cfg, status)
       end
       nextIdx = previewStep + 1
       entry = steps[nextIdx]
@@ -236,7 +246,7 @@ function ns.HandleSlash(input)
   end
 end
 
-local function onEvent(_, event, arg1)
+local function onEvent(_, event, arg1, _, arg3)
   if event == "ADDON_LOADED" then
     if arg1 ~= ns.ADDON_NAME then
       return
@@ -245,7 +255,7 @@ local function onEvent(_, event, arg1)
     db = ShadowOfRetributionDB
     local _, classFile = UnitClass("player")
     isPaladin = (classFile == "PALADIN")
-    inCombat = (type(InCombatLockdown) == "function") and InCombatLockdown() or false
+    inCombat = (type(InCombatLockdown) == "function") and (InCombatLockdown() == true) or false
 
     ns.Tracker.RequestSpellMetadata()
     if ns.Overlay and ns.Overlay.Init then
@@ -261,15 +271,30 @@ local function onEvent(_, event, arg1)
 
     eventFrame:UnregisterEvent("ADDON_LOADED")
   elseif event == "PLAYER_ENTERING_WORLD" then
-    inCombat = (type(InCombatLockdown) == "function") and InCombatLockdown() or false
+    inCombat = (type(InCombatLockdown) == "function") and (InCombatLockdown() == true) or false
     ns.RefreshNow()
-  elseif event == "UNIT_AURA" then
+  elseif event == "UNIT_AURA" or event == "PLAYER_TARGET_CHANGED" then
     ns.RefreshNow()
+  elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    local isSecretUnit = (type(issecretvalue) == "function") and issecretvalue(arg1)
+    if isSecretUnit or (arg1 ~= nil and arg1 ~= "player") then
+      return
+    end
+    if ns.Tracker.IsCrusaderSealSpell(arg3) then
+      crusaderJudged = false
+      ns.RefreshNow()
+    elseif ns.Tracker.IsJudgementSpell(arg3) then
+      if state.activeSealKey == "crusader" or ns.Tracker.IsCrusaderActive(ns.GetDB()) then
+        crusaderJudged = true
+        ns.RefreshNow()
+      end
+    end
   elseif event == "PLAYER_REGEN_DISABLED" then
     inCombat = true
     ns.RefreshNow()
   elseif event == "PLAYER_REGEN_ENABLED" then
     inCombat = false
+    crusaderJudged = false
     ns.RefreshNow()
   end
 end
@@ -278,9 +303,12 @@ eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
 if type(eventFrame.RegisterUnitEvent) == "function" then
   eventFrame:RegisterUnitEvent("UNIT_AURA", "player")
+  eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 else
   eventFrame:RegisterEvent("UNIT_AURA")
+  eventFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 end
 eventFrame:SetScript("OnEvent", onEvent)

@@ -136,6 +136,62 @@ def arc_coords(u: float, v: float) -> tuple[float, float, float, float]:
     return dr, theta, along, r
 
 
+def gen_arc_segment(seg_index: int, w: int = 256, h: int = 512) -> list[tuple[float, float, float, float]]:
+    """Generate one of 3 sculpted crescent segments (1=bottom, 2=middle, 3=top).
+
+    Each segment has crisp beveled ends along the polar arc so 1 -> 2 -> 3 stacks
+    read unmistakably as a 3-stage stack tracker that ignites into full SAO at 3.
+    """
+    # along > 0 is bottom of arc, along < 0 is top of arc.
+    if seg_index == 1:
+        a_min, a_max = 0.27, 1.00
+    elif seg_index == 2:
+        a_min, a_max = -0.29, 0.29
+    else:
+        a_min, a_max = -1.00, -0.27
+
+    pixels = []
+    for y in range(h):
+        v = y / (h - 1)
+        for x in range(w):
+            u = x / (w - 1)
+            dr, theta, along, _ = arc_coords(u, v)
+            aa = abs(along)
+            if aa >= 1.02 or along < a_min - 0.06 or along > a_max + 0.06:
+                pixels.append((0.0, 0.0, 0.0, 0.0))
+                continue
+
+            # Crisp beveled segment mask along the arc
+            low_edge = smoothstep(a_min - 0.04, a_min + 0.045, along) if seg_index != 3 else smoothstep(1.00, 0.48, aa)
+            high_edge = smoothstep(a_max + 0.04, a_max - 0.045, along) if seg_index != 1 else smoothstep(1.00, 0.48, aa)
+            seg_mask = low_edge * high_edge
+
+            taper = math.pow(clamp01(1.0 - aa * aa), 1.05)
+            n = fbm(u * 7.0, v * 12.0, octaves=3, seed=11 + seg_index * 7)
+
+            # Bold, readable glowing crescent bar for stack-tracker clarity
+            if dr < 0.0:
+                sigma_in = 0.015 + 0.018 * taper
+                spine = math.exp(-((dr / sigma_in) ** 2))
+                halo = 0.42 * math.exp(-((-dr) / (0.055 * taper + 0.012)) ** 1.35)
+            else:
+                sigma_out = 0.022 + 0.030 * taper
+                spine = math.exp(-((dr / sigma_out) ** 2))
+                halo = 0.56 * math.exp(-((dr) / (0.110 * taper + 0.018)) ** 1.30)
+
+            core = math.exp(-(((dr + 0.003) / (0.0085 + 0.009 * taper)) ** 2))
+            rail = 0.48 * math.exp(-(((dr - 0.058 * taper - 0.012) / 0.0065) ** 2))
+
+            edge_x = smoothstep(0.0, 0.16, u) * smoothstep(1.0, 0.86, u)
+            edge_y = smoothstep(0.0, 0.08, v) * smoothstep(1.0, 0.92, v)
+
+            val = (core * 1.25 + spine * 0.85 + halo * (0.76 + 0.30 * n) + rail) * seg_mask * edge_x * edge_y
+            alpha = clamp01(val)
+            lum = clamp01(0.80 + 0.20 * core)
+            pixels.append((lum, lum, lum, alpha))
+    return pixels
+
+
 def gen_arc_base(w: int = 256, h: int = 512) -> list[tuple[float, float, float, float]]:
     """Graceful tapered glowing crescent spine (white RGB, alpha carries luminance)."""
     pixels = []
@@ -377,6 +433,7 @@ def main() -> None:
     import gen_sounds
 
     sounds_only = "--sounds-only" in sys.argv[1:]
+    textures_only = "--textures-only" in sys.argv[1:]
     os.makedirs(MEDIA_DIR, exist_ok=True)
     os.makedirs(SOUND_DIR, exist_ok=True)
     preview_dir = os.environ.get("SOR_PREVIEW_DIR")
@@ -385,6 +442,9 @@ def main() -> None:
 
     if not sounds_only:
         textures = [
+            ("arc_seg1", 256, 512, gen_arc_segment(1, 256, 512)),
+            ("arc_seg2", 256, 512, gen_arc_segment(2, 256, 512)),
+            ("arc_seg3", 256, 512, gen_arc_segment(3, 256, 512)),
             ("arc_base", 256, 512, gen_arc_base(256, 512)),
             ("arc_runes", 256, 512, gen_arc_runes(256, 512)),
             ("arc_flare", 256, 512, gen_arc_flare(256, 512)),
@@ -434,7 +494,8 @@ def main() -> None:
                                 )
             write_png_preview(os.path.join(preview_dir, "composite_preview.png"), cw, ch, comp)
 
-    gen_sounds.generate_all(SOUND_DIR)
+    if not textures_only:
+        gen_sounds.generate_all(SOUND_DIR)
 
 
 if __name__ == "__main__":
